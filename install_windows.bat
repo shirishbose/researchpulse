@@ -16,6 +16,7 @@ if not exist "%REPO_DIR%\.venv" (
 )
 "%REPO_DIR%\.venv\Scripts\python.exe" -m pip install --upgrade pip >nul
 "%REPO_DIR%\.venv\Scripts\pip.exe" install -r "%REPO_DIR%\requirements.txt"
+"%REPO_DIR%\.venv\Scripts\python.exe" -c "import site, pathlib, sys; p = pathlib.Path(site.getsitepackages()[0]) / 'geopulse.pth'; p.write_text(sys.argv[1] + '\n', encoding='utf-8')" "%REPO_DIR%"
 
 powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $desk = [Environment]::GetFolderPath('Desktop'); $s = $ws.CreateShortcut((Join-Path $desk 'GeoPulse Research Brief.lnk')); $s.TargetPath = '%REPO_DIR%\run_windows.bat'; $s.WorkingDirectory = '%REPO_DIR%'; $s.WindowStyle = 7; $s.Save()"
 

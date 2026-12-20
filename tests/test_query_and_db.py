@@ -205,7 +205,10 @@ class GeoPulseCoreTests(unittest.TestCase):
             "PATH": "/usr/bin:/bin",
             "QT_PLUGIN_PATH": "/home/user/geopulse/.venv/lib/python3.13/site-packages/PyQt6/Qt6/plugins",
             "QT_QPA_PLATFORM_PLUGIN_PATH": "/tmp/qt",
-            "LD_LIBRARY_PATH": "/home/user/anaconda3/lib:/home/user/geopulse/.venv/lib:/usr/local/lib",
+            "LD_LIBRARY_PATH": (
+                "/home/user/anaconda3/lib:/home/user/geopulse/.venv/lib:"
+                "/home/user/intel/oneapi/tbb/2023.1/lib:/home/user/AH++/libold:/usr/local/lib"
+            ),
         }
         clean = build_clean_browser_env(dirty)
         self.assertNotIn("QT_PLUGIN_PATH", clean)

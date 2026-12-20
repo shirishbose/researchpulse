@@ -36,7 +36,19 @@ BLOCKED_ENV_KEYS = (
     "QT_STYLE_OVERRIDE",
 )
 
-ISOLATED_PATH_TOKENS = (".venv", "/venv/", "\\venv\\", "anaconda", "miniconda", "conda", "pyqt6", "pyqt5", "pyside")
+ISOLATED_PATH_TOKENS = (
+    ".venv",
+    "/venv/",
+    "\\venv\\",
+    "anaconda",
+    "miniconda",
+    "conda",
+    "pyqt6",
+    "pyqt5",
+    "pyside",
+    "oneapi",
+    "libold",
+)
 
 
 def normalize_url(url_or_doi: str) -> str:
