@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -12,6 +13,12 @@ from .config_manager import ConfigManager
 
 OPENALEX_FORBIDDEN_RE = re.compile(r"[,:]+")
 TOKEN_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+NOISY_SOURCE_TOKENS = (
+    "figshare",
+    "zenodo",
+    "egu general assembly",
+    "conference abstracts",
+)
 
 
 def sanitize_openalex_query(query: str) -> str:
@@ -20,8 +27,9 @@ def sanitize_openalex_query(query: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+@functools.lru_cache(maxsize=2048)
 def _phrase_pattern(term: str) -> re.Pattern[str]:
-    """Build a boundary-aware regex for an academic phrase or symbol."""
+    """Build and cache a boundary-aware regex for an academic phrase or symbol."""
     escaped = re.escape(term.strip().lower())
     # Allow flexible whitespace or hyphen inside multi-word phrases
     escaped = escaped.replace(r"\ ", r"[\s\-]+").replace(r"\-", r"[\s\-]*")
@@ -300,17 +308,19 @@ class QueryEngine:
         if parsed is None:
             return 4.0
         days_ago = max(0, (ref - parsed).days)
+        if days_ago <= 7:
+            return 32.0
         if days_ago <= 14:
-            return 22.0
+            return 27.0
         if days_ago <= 30:
-            return 18.0
-        if days_ago <= 90:
-            return 14.0
-        if days_ago <= 180:
-            return 10.0
+            return 22.0
+        if days_ago <= 60:
+            return 15.0
+        if days_ago <= 120:
+            return 9.0
         if days_ago <= 365:
-            return 6.0
-        return 2.0
+            return 4.0
+        return 0.0
 
     @staticmethod
     def _normalize_name(name: str) -> str:
@@ -478,6 +488,11 @@ class QueryEngine:
         # Surface high-matching top-journal discoveries in "For You"
         if journal_hit and (plan_hits > 0 or seed_pts >= 12.0) and not had_suggested:
             add_reason("suggested", "Journal Pick")
+
+        # Penalize non-journal repository deposits and conference abstract dumps
+        journal_l = (paper.get("journal") or "").lower()
+        if any(tok in journal_l for tok in NOISY_SOURCE_TOKENS):
+            score -= 20.0
 
         clamped = round(max(5.0, min(99.0, score)), 1)
         return clamped, reasons, matched_terms

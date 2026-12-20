@@ -5,7 +5,13 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$REPO_DIR/.venv"
 
 echo "==> Installing GeoPulse in $REPO_DIR"
-python3 -m venv "$VENV_DIR"
+if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then
+  PYTHON_BIN="/usr/bin/python3"
+else
+  PYTHON_BIN="python3"
+fi
+
+"$PYTHON_BIN" -m venv "$VENV_DIR"
 "$VENV_DIR/bin/pip" install --upgrade pip >/dev/null
 "$VENV_DIR/bin/pip" install -r "$REPO_DIR/requirements.txt"
 
@@ -18,14 +24,14 @@ DESKTOP_FILE="$APP_DIR/geopulse.desktop"
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
-Name=GeoPulse Research Radar
-Comment=Live geophysics and seismology literature widget
+Name=GeoPulse Research Brief
+Comment=Live Earth & solid-Earth geophysics literature widget
 Exec=$REPO_DIR/run_ubuntu.sh
 Icon=$REPO_DIR/scripts/geopulse.svg
 Terminal=false
 Categories=Science;Education;Utility;
 StartupNotify=true
-StartupWMClass=GeoPulseWidget
+StartupWMClass=geopulse
 EOF
 
 chmod +x "$DESKTOP_FILE"
@@ -34,7 +40,8 @@ echo "==> Created desktop launcher: $DESKTOP_FILE"
 if [[ "${1:-}" == "--autostart" ]]; then
   AUTOSTART_DIR="$HOME/.config/autostart"
   mkdir -p "$AUTOSTART_DIR"
-  cp "$DESKTOP_FILE" "$AUTOSTART_DIR/geopulse.desktop"
+  sed 's|run_ubuntu.sh|run_ubuntu.sh --minimized|' "$DESKTOP_FILE" > "$AUTOSTART_DIR/geopulse.desktop"
+  chmod +x "$AUTOSTART_DIR/geopulse.desktop"
   echo "==> Enabled login autostart: $AUTOSTART_DIR/geopulse.desktop"
 fi
 

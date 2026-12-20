@@ -7,7 +7,7 @@ import json
 import re
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -205,137 +205,217 @@ class Database:
         }
 
     def upsert_paper(self, paper: dict[str, Any]) -> tuple[str, bool]:
-        """Insert or merge a paper record while preserving user flags and notes.
+        """Insert or merge a single paper record while preserving user flags and notes."""
+        ids, new_count = self.upsert_papers_batch([paper])
+        return ids[0], new_count > 0
 
-        Returns (canonical_id, is_new).
+    def upsert_papers_batch(self, papers: list[dict[str, Any]]) -> tuple[list[str], int]:
+        """Insert or merge many papers in one SQLite transaction.
+
+        Returns (canonical_ids, new_count).
         """
-        title = (paper.get("title") or "").strip()
-        if not title:
-            raise ValueError("Paper title cannot be empty")
+        if not papers:
+            return [], 0
 
-        doi = canonicalize_doi(paper.get("doi"))
-        cid = paper.get("canonical_id") or make_canonical_id(doi, title)
         now = utc_now_iso()
+        cids: list[str] = []
+        new_count = 0
 
         with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM papers WHERE canonical_id = ?", (cid,)
-            ).fetchone()
+            existing_rows = {
+                row["canonical_id"]: row
+                for row in self._conn.execute("SELECT * FROM papers").fetchall()
+            }
 
-            if row is None:
-                self._conn.execute(
-                    """
-                    INSERT INTO papers (
-                        canonical_id, doi, openalex_id, title,
-                        authors_json, author_ids_json, author_affiliations_json,
-                        journal, issn, pub_date, url, abstract,
-                        score, match_reasons_json, matched_terms_json, llm_note,
-                        is_starred, is_dismissed, is_read, is_manual, user_note, notified,
-                        first_seen_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        cid,
-                        doi,
-                        paper.get("openalex_id") or "",
-                        title,
-                        json.dumps(paper.get("authors") or []),
-                        json.dumps(paper.get("author_ids") or []),
-                        json.dumps(paper.get("author_affiliations") or []),
-                        paper.get("journal") or "",
-                        paper.get("issn") or "",
-                        paper.get("pub_date") or "",
-                        paper.get("url") or (f"https://doi.org/{doi}" if doi else ""),
-                        paper.get("abstract") or "",
-                        float(paper.get("score") or 0.0),
-                        json.dumps(paper.get("match_reasons") or []),
-                        json.dumps(paper.get("matched_terms") or []),
-                        paper.get("llm_note") or "",
-                        1 if paper.get("is_starred") else 0,
-                        1 if paper.get("is_dismissed") else 0,
-                        1 if paper.get("is_read") else 0,
-                        1 if paper.get("is_manual") else 0,
-                        paper.get("user_note") or "",
-                        1 if paper.get("notified") else 0,
-                        now,
-                        now,
-                    ),
-                )
-                self._conn.commit()
-                return cid, True
+            with self._conn:
+                for paper in papers:
+                    title = (paper.get("title") or "").strip()
+                    if not title:
+                        raise ValueError("Paper title cannot be empty")
 
-            existing = self._row_to_dict(row)
-            merged_reasons = _merge_reasons(
-                existing["match_reasons"], paper.get("match_reasons") or []
-            )
-            merged_terms = _merge_str_lists(
-                existing["matched_terms"], paper.get("matched_terms") or []
-            )
-            merged_authors = (
-                paper.get("authors")
-                if len(paper.get("authors") or []) > len(existing["authors"])
-                else existing["authors"]
-            )
-            merged_author_ids = _merge_str_lists(
-                existing["author_ids"], paper.get("author_ids") or []
-            )
-            merged_affs = _merge_str_lists(
-                existing["author_affiliations"], paper.get("author_affiliations") or []
-            )
-            best_abstract = (
-                paper.get("abstract")
-                if len(paper.get("abstract") or "") > len(existing["abstract"])
-                else existing["abstract"]
-            )
-            best_journal = existing["journal"] or paper.get("journal") or ""
-            best_issn = existing["issn"] or paper.get("issn") or ""
-            best_date = existing["pub_date"] or paper.get("pub_date") or ""
-            if paper.get("pub_date") and len(paper["pub_date"]) > len(best_date):
-                best_date = paper["pub_date"]
-            best_url = existing["url"] or paper.get("url") or (f"https://doi.org/{doi}" if doi else "")
-            best_oal = existing["openalex_id"] or paper.get("openalex_id") or ""
-            best_score = max(existing["score"], float(paper.get("score") or 0.0))
+                    doi = canonicalize_doi(paper.get("doi"))
+                    cid = paper.get("canonical_id") or make_canonical_id(doi, title)
+                    cids.append(cid)
 
-            # Preserve user flags and notes
-            is_starred = 1 if (existing["is_starred"] or paper.get("is_starred")) else 0
-            is_manual = 1 if (existing["is_manual"] or paper.get("is_manual")) else 0
-            user_note = existing["user_note"] or paper.get("user_note") or ""
-            llm_note = existing["llm_note"] or paper.get("llm_note") or ""
+                    row = existing_rows.get(cid)
+                    if row is None:
+                        self._conn.execute(
+                            """
+                            INSERT INTO papers (
+                                canonical_id, doi, openalex_id, title,
+                                authors_json, author_ids_json, author_affiliations_json,
+                                journal, issn, pub_date, url, abstract,
+                                score, match_reasons_json, matched_terms_json, llm_note,
+                                is_starred, is_dismissed, is_read, is_manual, user_note, notified,
+                                first_seen_at, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                cid,
+                                doi,
+                                paper.get("openalex_id") or "",
+                                title,
+                                json.dumps(paper.get("authors") or []),
+                                json.dumps(paper.get("author_ids") or []),
+                                json.dumps(paper.get("author_affiliations") or []),
+                                paper.get("journal") or "",
+                                paper.get("issn") or "",
+                                paper.get("pub_date") or "",
+                                paper.get("url") or (f"https://doi.org/{doi}" if doi else ""),
+                                paper.get("abstract") or "",
+                                float(paper.get("score") or 0.0),
+                                json.dumps(paper.get("match_reasons") or []),
+                                json.dumps(paper.get("matched_terms") or []),
+                                paper.get("llm_note") or "",
+                                1 if paper.get("is_starred") else 0,
+                                1 if paper.get("is_dismissed") else 0,
+                                1 if paper.get("is_read") else 0,
+                                1 if paper.get("is_manual") else 0,
+                                paper.get("user_note") or "",
+                                1 if paper.get("notified") else 0,
+                                now,
+                                now,
+                            ),
+                        )
+                        new_count += 1
+                        # Track inside existing_rows in case batch has duplicates
+                        existing_rows[cid] = {
+                            "canonical_id": cid,
+                            "doi": doi,
+                            "openalex_id": paper.get("openalex_id") or "",
+                            "title": title,
+                            "authors_json": json.dumps(paper.get("authors") or []),
+                            "author_ids_json": json.dumps(paper.get("author_ids") or []),
+                            "author_affiliations_json": json.dumps(paper.get("author_affiliations") or []),
+                            "journal": paper.get("journal") or "",
+                            "issn": paper.get("issn") or "",
+                            "pub_date": paper.get("pub_date") or "",
+                            "url": paper.get("url") or (f"https://doi.org/{doi}" if doi else ""),
+                            "abstract": paper.get("abstract") or "",
+                            "score": float(paper.get("score") or 0.0),
+                            "match_reasons_json": json.dumps(paper.get("match_reasons") or []),
+                            "matched_terms_json": json.dumps(paper.get("matched_terms") or []),
+                            "llm_note": paper.get("llm_note") or "",
+                            "is_starred": 1 if paper.get("is_starred") else 0,
+                            "is_dismissed": 1 if paper.get("is_dismissed") else 0,
+                            "is_read": 1 if paper.get("is_read") else 0,
+                            "is_manual": 1 if paper.get("is_manual") else 0,
+                            "user_note": paper.get("user_note") or "",
+                            "notified": 1 if paper.get("notified") else 0,
+                            "first_seen_at": now,
+                            "updated_at": now,
+                        }
+                        continue
 
-            self._conn.execute(
-                """
-                UPDATE papers SET
-                    doi = ?, openalex_id = ?, authors_json = ?, author_ids_json = ?,
-                    author_affiliations_json = ?, journal = ?, issn = ?, pub_date = ?,
-                    url = ?, abstract = ?, score = ?, match_reasons_json = ?,
-                    matched_terms_json = ?, llm_note = ?, is_starred = ?, is_manual = ?,
-                    user_note = ?, updated_at = ?
-                WHERE canonical_id = ?
-                """,
-                (
-                    existing["doi"] or doi,
-                    best_oal,
-                    json.dumps(merged_authors),
-                    json.dumps(merged_author_ids),
-                    json.dumps(merged_affs),
-                    best_journal,
-                    best_issn,
-                    best_date,
-                    best_url,
-                    best_abstract,
-                    best_score,
-                    json.dumps(merged_reasons),
-                    json.dumps(merged_terms),
-                    llm_note,
-                    is_starred,
-                    is_manual,
-                    user_note,
-                    now,
-                    cid,
-                ),
-            )
-            self._conn.commit()
-            return cid, False
+                    existing = self._row_to_dict(row)
+                    merged_reasons = _merge_reasons(
+                        existing["match_reasons"], paper.get("match_reasons") or []
+                    )
+                    merged_terms = _merge_str_lists(
+                        existing["matched_terms"], paper.get("matched_terms") or []
+                    )
+                    merged_authors = (
+                        paper.get("authors")
+                        if len(paper.get("authors") or []) > len(existing["authors"])
+                        else existing["authors"]
+                    )
+                    merged_author_ids = _merge_str_lists(
+                        existing["author_ids"], paper.get("author_ids") or []
+                    )
+                    merged_affs = _merge_str_lists(
+                        existing["author_affiliations"], paper.get("author_affiliations") or []
+                    )
+                    best_abstract = (
+                        paper.get("abstract")
+                        if len(paper.get("abstract") or "") > len(existing["abstract"])
+                        else existing["abstract"]
+                    )
+                    best_journal = existing["journal"] or paper.get("journal") or ""
+                    best_issn = existing["issn"] or paper.get("issn") or ""
+                    best_date = existing["pub_date"] or paper.get("pub_date") or ""
+                    if paper.get("pub_date") and len(paper["pub_date"]) > len(best_date):
+                        best_date = paper["pub_date"]
+                    best_url = existing["url"] or paper.get("url") or (f"https://doi.org/{doi}" if doi else "")
+                    best_oal = existing["openalex_id"] or paper.get("openalex_id") or ""
+                    best_score = max(existing["score"], float(paper.get("score") or 0.0))
+
+                    is_starred = 1 if (existing["is_starred"] or paper.get("is_starred")) else 0
+                    is_manual = 1 if (existing["is_manual"] or paper.get("is_manual")) else 0
+                    user_note = existing["user_note"] or paper.get("user_note") or ""
+                    llm_note = existing["llm_note"] or paper.get("llm_note") or ""
+
+                    self._conn.execute(
+                        """
+                        UPDATE papers SET
+                            doi = ?, openalex_id = ?, authors_json = ?, author_ids_json = ?,
+                            author_affiliations_json = ?, journal = ?, issn = ?, pub_date = ?,
+                            url = ?, abstract = ?, score = ?, match_reasons_json = ?,
+                            matched_terms_json = ?, llm_note = ?, is_starred = ?, is_manual = ?,
+                            user_note = ?, updated_at = ?
+                        WHERE canonical_id = ?
+                        """,
+                        (
+                            existing["doi"] or doi,
+                            best_oal,
+                            json.dumps(merged_authors),
+                            json.dumps(merged_author_ids),
+                            json.dumps(merged_affs),
+                            best_journal,
+                            best_issn,
+                            best_date,
+                            best_url,
+                            best_abstract,
+                            best_score,
+                            json.dumps(merged_reasons),
+                            json.dumps(merged_terms),
+                            llm_note,
+                            is_starred,
+                            is_manual,
+                            user_note,
+                            now,
+                            cid,
+                        ),
+                    )
+                    existing_rows[cid] = {
+                        **dict(row),
+                        "doi": existing["doi"] or doi,
+                        "openalex_id": best_oal,
+                        "authors_json": json.dumps(merged_authors),
+                        "author_ids_json": json.dumps(merged_author_ids),
+                        "author_affiliations_json": json.dumps(merged_affs),
+                        "journal": best_journal,
+                        "issn": best_issn,
+                        "pub_date": best_date,
+                        "url": best_url,
+                        "abstract": best_abstract,
+                        "score": best_score,
+                        "match_reasons_json": json.dumps(merged_reasons),
+                        "matched_terms_json": json.dumps(merged_terms),
+                        "llm_note": llm_note,
+                        "is_starred": is_starred,
+                        "is_manual": is_manual,
+                        "user_note": user_note,
+                    }
+
+        return cids, new_count
+
+    def batch_update_scores(self, updates: list[tuple[str, float, list[dict[str, Any]], list[str]]]) -> int:
+        """Update scores and match reasons for many papers in one SQLite transaction."""
+        if not updates:
+            return 0
+        now = utc_now_iso()
+        with self._lock:
+            with self._conn:
+                for cid, score, reasons, terms in updates:
+                    self._conn.execute(
+                        """
+                        UPDATE papers
+                        SET score = ?, match_reasons_json = ?, matched_terms_json = ?, updated_at = ?
+                        WHERE canonical_id = ?
+                        """,
+                        (float(score), json.dumps(reasons), json.dumps(terms), now, cid),
+                    )
+        return len(updates)
 
     def get_paper(self, canonical_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -583,3 +663,123 @@ class Database:
         ]
         starred.sort(key=lambda p: (p["pub_date"] or "", p["title"]), reverse=True)
         return "\n\n".join(generate_bibtex(p) for p in starred)
+
+    @staticmethod
+    def _matches_goal_filter(p: dict[str, Any], goal_filter: str) -> bool:
+        if not goal_filter:
+            return True
+        if goal_filter == "saved":
+            return p["is_starred"] or p["is_manual"]
+        if goal_filter.startswith("plan:"):
+            pid = goal_filter[5:]
+            return any(r.get("type") == "plan" and r.get("id") == pid for r in p["match_reasons"])
+        if goal_filter.startswith("res:"):
+            rid = goal_filter[4:]
+            return any(r.get("type") == "researcher" and r.get("id") == rid for r in p["match_reasons"])
+        return True
+
+    def get_featured_and_latest(
+        self,
+        goal_filter: str = "",
+        journal_id: str = "",
+        days: int = 30,
+        sort: str = "relevant",
+        q: str = "",
+        limit: int = 35,
+        offset: int = 0,
+        max_featured: int = 4,
+    ) -> dict[str, Any]:
+        """Return editorial Featured cards and filtered Latest Journal Articles."""
+        noisy_tokens = ("figshare", "zenodo", "egu general assembly", "conference abstracts")
+        all_papers = [p for p in self._load_all_papers() if not p["is_dismissed"]]
+        saved_count = sum(1 for p in all_papers if p["is_starred"] or p["is_manual"])
+
+        today = datetime.now(timezone.utc).date()
+        cutoff_120 = (today - timedelta(days=120)).isoformat()
+        cutoff_365 = (today - timedelta(days=365)).isoformat()
+
+        # 1. Select Featured for Your Research (top diverse goal/researcher articles)
+        goal_candidates = [
+            p for p in all_papers
+            if (
+                (not goal_filter or goal_filter == "saved" or self._matches_goal_filter(p, goal_filter))
+                and any(r.get("type") in ("plan", "researcher") for r in p["match_reasons"])
+                and not any(tok in (p["journal"] or "").lower() for tok in noisy_tokens)
+            )
+        ]
+        recent_feat = [p for p in goal_candidates if (p["pub_date"] or "") >= cutoff_120]
+        if len(recent_feat) < max_featured:
+            recent_feat = [p for p in goal_candidates if (p["pub_date"] or "") >= cutoff_365]
+        if len(recent_feat) < max_featured:
+            recent_feat = goal_candidates
+
+        recent_feat.sort(
+            key=lambda p: (
+                p["score"] + (6.0 if not p["is_read"] else 0.0) + (4.0 if p["abstract"] else 0.0),
+                p["pub_date"] or "",
+            ),
+            reverse=True,
+        )
+
+        featured: list[dict[str, Any]] = []
+        seen_cids: set[str] = set()
+        seen_primary_goals: set[str] = set()
+        # First pass: diversify across goals when no single goal is locked
+        for p in recent_feat:
+            if len(featured) >= max_featured:
+                break
+            g_keys = [
+                f"{r.get('type')}:{r.get('id') or r.get('label')}"
+                for r in p["match_reasons"]
+                if r.get("type") in ("plan", "researcher")
+            ]
+            primary_g = g_keys[0] if g_keys else ""
+            if not goal_filter and primary_g and primary_g in seen_primary_goals:
+                continue
+            featured.append(p)
+            seen_cids.add(p["canonical_id"])
+            if primary_g:
+                seen_primary_goals.add(primary_g)
+        # Second pass: fill remaining slots up to max_featured
+        if len(featured) < max_featured:
+            for p in recent_feat:
+                if len(featured) >= max_featured:
+                    break
+                if p["canonical_id"] not in seen_cids:
+                    featured.append(p)
+                    seen_cids.add(p["canonical_id"])
+
+        # 2. Filter Latest Journal Articles
+        q_l = (q or "").strip().lower()
+        cutoff_latest = (today - timedelta(days=days)).isoformat() if days > 0 else ""
+        latest_pool: list[dict[str, Any]] = []
+        for p in all_papers:
+            if not self._matches_goal_filter(p, goal_filter):
+                continue
+            if journal_id and not any(
+                r.get("type") == "journal" and r.get("id") == journal_id
+                for r in p["match_reasons"]
+            ):
+                continue
+            if cutoff_latest and (p["pub_date"] or "") < cutoff_latest:
+                continue
+            if q_l:
+                haystack = " ".join(
+                    [p["title"], p["abstract"], p["journal"], " ".join(p["authors"]), p["doi"]]
+                ).lower()
+                if q_l not in haystack:
+                    continue
+            latest_pool.append(p)
+
+        if sort == "latest":
+            latest_pool.sort(key=lambda p: (p["pub_date"] or "", p["score"]), reverse=True)
+        else:
+            latest_pool.sort(key=lambda p: (p["score"], p["pub_date"] or ""), reverse=True)
+
+        return {
+            "featured": featured,
+            "latest": latest_pool[offset: offset + limit],
+            "latest_total": len(latest_pool),
+            "all_total": len(all_papers),
+            "saved_count": saved_count,
+        }

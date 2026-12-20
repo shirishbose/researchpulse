@@ -1,16 +1,16 @@
-# GeoPulse — Cross-Platform Geophysics & Seismology Research Radar
+# GeoPulse — Cross-Platform Earth & Solid-Earth Research Brief
 
-GeoPulse is a lightweight, locally run research radar widget for Ubuntu and Windows. It monitors top solid-Earth geophysics and seismology journals, translates plain-English **Research Plans** into domain-expanded academic queries, tracks specific researchers, and builds personalized **For You** recommendations from your saved and manually added papers—without fragile scraping or CAPTCHA blocks.
+GeoPulse is a lightweight, native `PyQt5` desktop application for Ubuntu and Windows modeled on the editorial feature layout of *Communications Earth & Environment*. It launches directly from local SQLite cache in under a second, runs background journal/literature updates without freezing the desktop, and opens articles directly in your active browser (Brave, Chrome, Firefox, or Edge).
 
 ## Features
 
-- **Desktop Widget + Full Dashboard Modes:** Launches as a compact frameless desktop window (`450x860`) via Chrome/Edge/Brave `--app` mode, with a 1-click toggle (`⤢` / `⤡`) to expand into a full multi-column dashboard.
-- **Plain-English Research Plans with Domain Expansion:** Phrases like `"Slab tear evidences in Tibet"`, `"Geodynamic evolution of Tibet"`, or `"LgQ papers new"` automatically strip conversational words and expand into geophysics boolean equivalents (`"Lg Q" OR "LgQ" OR "Lg attenuation"`, `"slab tear" OR "slab break-off" OR "slab window"`) via [`config/domain_synonyms.yaml`](config/domain_synonyms.yaml). Every plan also generates a 1-click **Scholar ↗** link.
-- **Top Journals + Preprints:** Polls official publisher RSS feeds (*JGR: Solid Earth*, *GRL*, *G3*, *Tectonics*, *GJI*, *EPSL*, *Tectonophysics*, *PEPI*, *Gondwana Research*, *Nature Geoscience*, *arXiv physics.geo-ph*) plus OpenAlex source feeds (*Geology*, *BSSA*, *SRL*, *Science China Earth Sciences*, *Earth-Science Reviews*).
-- **Individual Researcher Tracking (with Disambiguation):** Tracks specific OpenAlex author IDs (e.g., *Louis Moresi*, *Dapeng Zhao*) and affiliation-filtered researchers (e.g., *Liang Zhao* at IGGCAS) + optional ORCID IDs.
-- **Personalized `For You ★` Feed & Manual Adding:** Add papers manually or by pasting a DOI / arXiv URL (`+ Paper / DOI`). Starred and manually added papers (plus your optional ORCID profile) seed OpenAlex co-citation/related-work discovery.
-- **Desktop Alerts & BibTeX Export:** Native Linux (`notify-send`) and Windows balloon notifications for high-scoring new papers, plus 1-click BibTeX copy and `.bib` download.
-- **Optional LLM Triage:** Disabled by default; if `OPENROUTER_API_KEY` is exported and enabled in Settings, adds a 1-sentence summary note to top new matches.
+- **Editorial *Communications Earth & Environment* Layout:**
+  - **My Research Goals Bar:** Clickable pills for active topic goals and followed researchers plus a 1-line `+ Add research goal ↵` box (e.g., `"Slab tear evidences in Tibet"`, `"Geodynamic evolution of Tibet"`, `"LgQ papers new"`).
+  - **Featured for Your Research:** Hero lead article + secondary feature cards with `JOURNAL · DATE · GOAL` kickers, serif headlines, and automatically extracted 1–2 sentence **Scientific Key Findings** ([`geopulse/summary.py`](geopulse/summary.py)) visible immediately without expanding abstracts.
+  - **Latest Journal Articles:** Clean stream across 18 top solid-Earth journals (*Communications Earth & Environment*, *Reviews of Geophysics*, *Nature Geoscience*, *JGR: Solid Earth*, *GRL*, *G3*, *Tectonics*, *GJI*, *EPSL*, *Tectonophysics*, *PEPI*, *Gondwana Research*, *arXiv physics.geo-ph*, *Geology*, *BSSA*, *SRL*, *Science China Earth Sciences*, *Earth-Science Reviews*) filterable by time window (`7d`, `30d`, `6m`, `All`), journal, or Saved ★ papers.
+- **Instant Opening & Direct Browser Handoff:** Zero local web server or embedded browser profile—clicking any headline or `Open ↗` shifts focus directly to your active OS browser (`Brave`, `Chrome`, etc. via [`geopulse/browser.py`](geopulse/browser.py)).
+- **Background Sync & System Tray:** Non-blocking `QThread` sync updates feeds periodically all day long, minimizes cleanly to the system tray (`--minimized` for login autostart), and sends optional desktop alerts for high-match papers.
+- **Plain-English Geophysics Query Expansion:** Automatically removes conversational filler (`"papers"`, `"new"`, `"evidences"`) and expands geophysics terms using [`config/domain_synonyms.yaml`](file:///home/shirish/geopulse/config/domain_synonyms.yaml).
 
 ---
 
@@ -24,47 +24,39 @@ cd geopulse
 ./install_ubuntu.sh
 ```
 
-- Launch anytime from your Ubuntu application grid (**GeoPulse Research Radar**) or run `./run_ubuntu.sh`.
-- To launch automatically on login, pass `--autostart`:
+- Launch anytime from your Ubuntu application grid (**GeoPulse Research Brief**) or run `./run_ubuntu.sh`.
+- To start minimized in the system tray at login:
   ```bash
   ./install_ubuntu.sh --autostart
   ```
-- To uninstall desktop shortcuts: `./uninstall_ubuntu.sh`.
+- To remove desktop entries: `./uninstall_ubuntu.sh`.
 
 ### Windows (10 / 11)
 
-1. Ensure Python 3.10+ (`python`) and Chrome or Microsoft Edge are installed.
-2. Double-click `install_windows.bat` (or run `install_windows.bat --autostart` to also launch at Windows login).
-3. Double-click **GeoPulse Research Widget** on your Desktop (or run `run_windows.bat`).
+1. Ensure Python 3.10+ (`python`) is installed and on `PATH`.
+2. Double-click `install_windows.bat` (or run `install_windows.bat --autostart` to start minimized on login).
+3. Double-click **GeoPulse Research Brief** on your Desktop (or run `run_windows.bat`).
 
 ---
 
-## Modifying Plans, Synonyms & Journals
+## Customizing Goals, Journals & Browser Preferences
 
-- **From the UI:** Use `+ Add ▾` to create/edit Research Plans, add papers by DOI/URL, search OpenAlex to follow new researchers, or add custom RSS/ISSN journals.
-- **Via YAML files:**
-  - User configuration (auto-created on first run): `data/user_config.yaml` (seeded from [`config/default_config.yaml`](config/default_config.yaml))
-  - Geophysics synonym expansions & stopwords: [`config/domain_synonyms.yaml`](config/domain_synonyms.yaml)
+- **In the App:** Use the inline `+ Add research goal ↵` input or click **⚙ Goals & Journals** to toggle/add goals, search OpenAlex for researchers (with affiliation disambiguation) or journals, and pick which browser opens links (`System Default`, `Brave`, `Chrome`, `Firefox`, `Edge`).
+- **Via YAML:**
+  - User config (auto-created on first run): `data/user_config.yaml` (seeded from `config/default_config.yaml`)
+  - Geophysics domain synonyms: `config/domain_synonyms.yaml`
 
 ---
 
-## CLI & Development
+## CLI & Testing
 
 ```bash
-# Run a one-shot sync and print database stats
+# Headless one-shot sync
 .venv/bin/python -m geopulse.main --sync-once
 
-# Start server on default port 8765 and open widget window
-.venv/bin/python -m geopulse.main --open-widget
+# Render desktop GUI smoke test and measure startup speed
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m geopulse.main --smoke-test
 
 # Run unit tests
 .venv/bin/python -m unittest discover -s tests -v
 ```
-
-## Architecture
-
-- [`geopulse/query_engine.py`](geopulse/query_engine.py): Synonym expansion, OpenAlex/Crossref/Scholar query compilation, and multi-signal relevance scoring.
-- [`geopulse/collectors.py`](geopulse/collectors.py): Async collectors for RSS feeds, OpenAlex, Crossref, ORCID, OpenAlex `related_works` suggestions, and manual DOI resolution.
-- [`geopulse/db.py`](geopulse/db.py): SQLite storage (`data/geopulse.db`) with DOI/title deduplication, flag preservation, and BibTeX generation.
-- [`geopulse/main.py`](geopulse/main.py): FastAPI server, background polling scheduler, and REST endpoints.
-- [`scripts/launch_widget.py`](scripts/launch_widget.py): Cross-platform launcher opening Chromium `--app` mode with dedicated profile sizing.

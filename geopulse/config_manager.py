@@ -60,12 +60,26 @@ class ConfigManager:
             merged_settings = copy.deepcopy(default_cfg.get("settings", {}))
             merged_settings.update(user_cfg.get("settings") or {})
 
-            return {
+            # Merge any newly added default journals (by id) into existing user config
+            user_journals = list(user_cfg.get("journals") or [])
+            existing_j_ids = {j.get("id") for j in user_journals if j.get("id")}
+            added_defaults = False
+            prepend_journals: list[dict[str, Any]] = []
+            for dj in default_cfg.get("journals") or []:
+                if dj.get("id") and dj["id"] not in existing_j_ids:
+                    prepend_journals.append(copy.deepcopy(dj))
+                    added_defaults = True
+            merged_journals = prepend_journals + user_journals
+
+            result = {
                 "settings": merged_settings,
                 "plans": list(user_cfg.get("plans") or []),
                 "researchers": list(user_cfg.get("researchers") or []),
-                "journals": list(user_cfg.get("journals") or []),
+                "journals": merged_journals,
             }
+            if added_defaults:
+                self.save_config(result)
+            return result
 
     def save_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
         """Persist configuration atomically to user_config.yaml."""

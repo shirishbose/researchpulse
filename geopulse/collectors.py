@@ -76,6 +76,25 @@ def _parse_rss_date(entry: Any) -> str:
     return date.today().isoformat()
 
 
+def _clean_rss_summary_and_authors(summary: str, authors: list[str]) -> tuple[str, list[str]]:
+    """Strip ScienceDirect RSS metadata headers and recover author names when missing."""
+    text = (summary or "").strip()
+    if re.match(r"^publication\s+date\s*:", text, re.IGNORECASE) and "author(s):" in text.lower():
+        m = re.search(r"author\(s\)\s*:\s*(.+)$", text, re.IGNORECASE)
+        recovered = authors
+        if m and not authors:
+            tail = m.group(1).strip()
+            # Stop before any appended abstract label if present
+            tail = re.split(r"\b(?:abstract|summary)\s*:", tail, maxsplit=1, flags=re.IGNORECASE)[0]
+            cand = [a.strip() for a in tail.split(",") if a.strip() and len(a.strip()) <= 60]
+            if cand:
+                recovered = cand
+        abs_m = re.search(r"\b(?:abstract|summary)\s*:\s*(.+)$", text, re.IGNORECASE)
+        cleaned_summary = abs_m.group(1).strip() if abs_m else ""
+        return cleaned_summary, recovered
+    return text, authors
+
+
 def _parse_rss_authors(entry: Any) -> list[str]:
     if entry.get("authors"):
         names = [clean_html(a.get("name")) for a in entry["authors"] if a.get("name")]
@@ -219,7 +238,7 @@ class CollectorService:
         self.db = db
         self.config_manager = config_manager
         self.query_engine = query_engine
-        self._sem = asyncio.Semaphore(5)
+        self._sem = asyncio.Semaphore(3)
 
     async def _get_json(self, client: httpx.AsyncClient, url: str) -> dict[str, Any] | None:
         async with self._sem:
@@ -270,15 +289,17 @@ class CollectorService:
                     if not title:
                         continue
                     link = (entry.get("link") or "").strip()
-                    summary = clean_html(
+                    raw_summary = clean_html(
                         entry.get("summary") or entry.get("description") or ""
                     )
+                    rss_authors = _parse_rss_authors(entry)
+                    summary, rss_authors = _clean_rss_summary_and_authors(raw_summary, rss_authors)
                     doi = (
                         extract_doi(str(entry.get("prism_doi") or ""))
                         or extract_doi(str(entry.get("dc_identifier") or ""))
                         or extract_doi(link)
                         or extract_doi(str(entry.get("id") or ""))
-                        or extract_doi(summary)
+                        or extract_doi(raw_summary)
                     )
                     papers.append(
                         {
@@ -286,7 +307,7 @@ class CollectorService:
                             "doi": doi,
                             "openalex_id": "",
                             "title": title,
-                            "authors": _parse_rss_authors(entry),
+                            "authors": rss_authors,
                             "author_ids": [],
                             "author_affiliations": [],
                             "journal": j_name,
@@ -339,12 +360,12 @@ class CollectorService:
 
         oal_recent_url = (
             "https://api.openalex.org/works"
-            f"?filter=primary_topic.field.id:19,title_and_abstract.search:{q_encoded}"
+            f"?filter=primary_topic.field.id:19,type:article|preprint,title_and_abstract.search:{q_encoded}"
             "&sort=publication_date:desc&per-page=25"
         )
         oal_rel_url = (
             "https://api.openalex.org/works"
-            f"?filter=primary_topic.field.id:19,from_publication_date:{since_year}-01-01,"
+            f"?filter=primary_topic.field.id:19,type:article|preprint,from_publication_date:{since_year}-01-01,"
             f"title_and_abstract.search:{q_encoded}"
             "&sort=relevance_score:desc&per-page=15"
         )
@@ -670,8 +691,9 @@ class CollectorService:
                 collected.extend(sugg_items)
 
         seed_keywords = self._compute_seed_keywords()
-        new_count = 0
-        high_score_new: list[dict[str, Any]] = []
+        existing_cids = {
+            p["canonical_id"] for p in self.db.query_papers(tab="all", limit=10000)["items"]
+        }
 
         for item in collected:
             score, reasons, matched_terms = self.query_engine.score_paper(
@@ -684,13 +706,16 @@ class CollectorService:
             item["score"] = score
             item["match_reasons"] = reasons
             item["matched_terms"] = matched_terms
-            cid, is_new = self.db.upsert_paper(item)
-            if is_new:
-                new_count += 1
-                if score >= 55.0:
-                    saved = self.db.get_paper(cid)
-                    if saved:
-                        high_score_new.append(saved)
+
+        cids, new_count = self.db.upsert_papers_batch(collected)
+        high_score_new: list[dict[str, Any]] = []
+        seen_new: set[str] = set()
+        for cid, item in zip(cids, collected):
+            if cid not in existing_cids and cid not in seen_new and item["score"] >= 55.0:
+                seen_new.add(cid)
+                saved = self.db.get_paper(cid)
+                if saved:
+                    high_score_new.append(saved)
 
         # Optional LLM triage
         if settings.get("use_llm_triage") and high_score_new:
@@ -720,15 +745,15 @@ class CollectorService:
         }
 
     def rescore_all_papers(self) -> int:
-        """Re-score every paper in SQLite after plan, researcher, or journal changes."""
+        """Re-score every paper in SQLite in a single transaction after config changes."""
         cfg = self.config_manager.load_config()
         plans = [p for p in cfg.get("plans", []) if p.get("enabled", True)]
         researchers = [r for r in cfg.get("researchers", []) if r.get("enabled", True)]
         journals = [j for j in cfg.get("journals", []) if j.get("enabled", True)]
         seed_keywords = self._compute_seed_keywords()
 
-        all_rows = self.db.query_papers(tab="all", limit=5000)["items"]
-        updated = 0
+        all_rows = self.db.query_papers(tab="all", limit=10000)["items"]
+        batch_updates: list[tuple[str, float, list[dict[str, Any]], list[str]]] = []
         for p in all_rows:
             score, reasons, terms = self.query_engine.score_paper(
                 paper=p,
@@ -737,12 +762,8 @@ class CollectorService:
                 journals=journals,
                 seed_keywords=seed_keywords,
             )
-            self.db.update_paper_flags(
-                p["canonical_id"],
-                {"score": score, "match_reasons": reasons, "matched_terms": terms},
-            )
-            updated += 1
-        return updated
+            batch_updates.append((p["canonical_id"], score, reasons, terms))
+        return self.db.batch_update_scores(batch_updates)
 
     async def resolve_manual_paper(
         self,

@@ -1,15 +1,18 @@
-"""Unit tests for query compilation, relevance scoring, SQLite upserts, and BibTeX."""
+"""Unit tests for GeoPulse query engine, key finding summary, browser env, and SQLite batching."""
 
 from __future__ import annotations
 
 import tempfile
+import time
 import unittest
 from datetime import date
 from pathlib import Path
 
+from geopulse.browser import build_clean_browser_env, normalize_url
 from geopulse.config_manager import CONFIG_DIR, ConfigManager
 from geopulse.db import Database, generate_bibtex, make_canonical_id
 from geopulse.query_engine import QueryEngine
+from geopulse.summary import extract_key_finding
 
 
 class GeoPulseCoreTests(unittest.TestCase):
@@ -109,7 +112,7 @@ class GeoPulseCoreTests(unittest.TestCase):
         )
         self.assertFalse(any(r.get("label") == "Geology" for r in oj_reasons))
 
-    def test_db_upsert_merge_preserves_user_flags(self) -> None:
+    def test_db_batch_upsert_speed_and_merge(self) -> None:
         cid = make_canonical_id("https://doi.org/10.1029/2025JB000001", "Test Paper")
         self.assertEqual(cid, "doi:10.1029/2025jb000001")
 
@@ -119,7 +122,7 @@ class GeoPulseCoreTests(unittest.TestCase):
                 "title": "Slab tear under southern Tibet",
                 "authors": ["Louis Moresi"],
                 "journal": "JGR Solid Earth",
-                "pub_date": "2026-12-01",
+                "pub_date": date.today().isoformat(),
                 "score": 72.0,
                 "match_reasons": [{"type": "journal", "id": "jgr-solid-earth", "label": "JGR Solid Earth"}],
                 "is_starred": True,
@@ -128,7 +131,6 @@ class GeoPulseCoreTests(unittest.TestCase):
         )
         self.assertTrue(is_new)
 
-        # Upsert from second source with abstract and plan match, without starred flag
         _, is_new_2 = self.db.upsert_paper(
             {
                 "doi": "https://doi.org/10.1029/2025jb000001",
@@ -153,6 +155,62 @@ class GeoPulseCoreTests(unittest.TestCase):
         bib = generate_bibtex(saved)
         self.assertIn("@article{Moresi2026Slab,", bib)
         self.assertIn("doi = {10.1029/2025jb000001}", bib)
+
+        # Batch insert 200 papers in one SQLite transaction (< 500 ms)
+        batch = [
+            {
+                "doi": f"10.1029/2026jb{i:06d}",
+                "title": f"Synthetic Tibetan Attenuation Study {i}",
+                "journal": "JGR Solid Earth",
+                "pub_date": date.today().isoformat(),
+                "score": 50.0 + (i % 40),
+                "match_reasons": [{"type": "journal", "id": "jgr-solid-earth", "label": "JGR Solid Earth"}],
+            }
+            for i in range(200)
+        ]
+        t0 = time.perf_counter()
+        cids, inserted = self.db.upsert_papers_batch(batch)
+        elapsed = time.perf_counter() - t0
+        self.assertEqual(len(cids), 200)
+        self.assertEqual(inserted, 200)
+        self.assertLess(elapsed, 0.5)
+
+        view = self.db.get_featured_and_latest(days=30, limit=35)
+        self.assertGreaterEqual(len(view["featured"]), 1)
+        self.assertEqual(len(view["latest"]), 35)
+
+    def test_extract_key_finding(self) -> None:
+        abstract = (
+            "Abstract: The Tibetan Plateau is the highest continental plateau on Earth and remains debated. "
+            "Crustal rheology plays a role in continental collision. "
+            "Here we show from two-station Lg Q tomography that Q0 drops sharply below 150 across eastern Tibet, "
+            "indicating partial melt and localized slab tearing. "
+            "These observations constrain plateau uplift models."
+        )
+        finding = extract_key_finding(abstract, matched_terms=["lg q", "slab tearing"])
+        self.assertIn("Here we show", finding)
+        self.assertNotIn("highest continental plateau", finding)
+
+        sd_meta = (
+            "Publication date: December 2026 Source: Physics of the Earth and Planetary Interiors, "
+            "Volume 381 Author(s): Anirudh Kalyan"
+        )
+        self.assertEqual(extract_key_finding(sd_meta), "")
+
+    def test_browser_env_sanitization_and_urls(self) -> None:
+        self.assertEqual(normalize_url("10.1029/2025JB032374"), "https://doi.org/10.1029/2025JB032374")
+        self.assertEqual(normalize_url("javascript:alert(1)"), "")
+
+        dirty = {
+            "PATH": "/usr/bin:/bin",
+            "QT_PLUGIN_PATH": "/home/user/geopulse/.venv/lib/python3.13/site-packages/PyQt6/Qt6/plugins",
+            "QT_QPA_PLATFORM_PLUGIN_PATH": "/tmp/qt",
+            "LD_LIBRARY_PATH": "/home/user/anaconda3/lib:/home/user/geopulse/.venv/lib:/usr/local/lib",
+        }
+        clean = build_clean_browser_env(dirty)
+        self.assertNotIn("QT_PLUGIN_PATH", clean)
+        self.assertNotIn("QT_QPA_PLATFORM_PLUGIN_PATH", clean)
+        self.assertEqual(clean.get("LD_LIBRARY_PATH"), "/usr/local/lib")
 
 
 if __name__ == "__main__":

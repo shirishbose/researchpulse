@@ -1,6 +1,7 @@
 settings:
-  host: "127.0.0.1"
-  port: 8765
+  preferred_browser: "system"
+  theme: "light"
+  minimize_to_tray: true
   rss_poll_minutes: 90
   api_poll_minutes: 240
   lookback_days: 365
@@ -86,6 +87,24 @@ researchers:
     enabled: false
 
 journals:
+  - id: "comms-earth-env"
+    name: "Communications Earth & Environment"
+    short_name: "Comms Earth & Env"
+    rss_url: "https://www.nature.com/commsenv.rss"
+    issn: "2662-4435"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "reviews-of-geophysics"
+    name: "Reviews of Geophysics"
+    short_name: "Rev. Geophys."
+    rss_url: "https://agupubs.onlinelibrary.wiley.com/feed/19449208/most-recent"
+    issn: "1944-9208"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
   - id: "jgr-solid-earth"
     name: "Journal of Geophysical Research: Solid Earth"
     short_name: "JGR Solid Earth"

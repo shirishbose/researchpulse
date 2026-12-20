@@ -17,12 +17,12 @@ if not exist "%REPO_DIR%\.venv" (
 "%REPO_DIR%\.venv\Scripts\python.exe" -m pip install --upgrade pip >nul
 "%REPO_DIR%\.venv\Scripts\pip.exe" install -r "%REPO_DIR%\requirements.txt"
 
-powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $desk = [Environment]::GetFolderPath('Desktop'); $s = $ws.CreateShortcut((Join-Path $desk 'GeoPulse Research Widget.lnk')); $s.TargetPath = '%REPO_DIR%\run_windows.bat'; $s.WorkingDirectory = '%REPO_DIR%'; $s.WindowStyle = 7; $s.Save()"
+powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $desk = [Environment]::GetFolderPath('Desktop'); $s = $ws.CreateShortcut((Join-Path $desk 'GeoPulse Research Brief.lnk')); $s.TargetPath = '%REPO_DIR%\run_windows.bat'; $s.WorkingDirectory = '%REPO_DIR%'; $s.WindowStyle = 7; $s.Save()"
 
 if "%~1"=="--autostart" (
-    powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $st = [Environment]::GetFolderPath('Startup'); $s = $ws.CreateShortcut((Join-Path $st 'GeoPulse Research Widget.lnk')); $s.TargetPath = '%REPO_DIR%\run_windows.bat'; $s.WorkingDirectory = '%REPO_DIR%'; $s.WindowStyle = 7; $s.Save()"
+    powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $st = [Environment]::GetFolderPath('Startup'); $s = $ws.CreateShortcut((Join-Path $st 'GeoPulse Research Brief.lnk')); $s.TargetPath = '%REPO_DIR%\run_windows.bat'; $s.Arguments = '--minimized'; $s.WorkingDirectory = '%REPO_DIR%'; $s.WindowStyle = 7; $s.Save()"
     echo ==> Enabled Windows login autostart.
 )
 
-echo ==> Installed! Double-click "GeoPulse Research Widget" on your Desktop or run run_windows.bat.
+echo ==> Installed! Double-click "GeoPulse Research Brief" on your Desktop or run run_windows.bat.
 pause
