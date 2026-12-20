@@ -265,11 +265,27 @@ QUERY_FILLER = {"et", "al", "al.", "paper", "papers", "by", "the", "of", "in", "
 YEAR_RE = re.compile(r"(?<!\d)(19[5-9]\d|20[0-3]\d)(?!\d)")
 
 
-def parse_study_query(raw_query: str) -> dict[str, Any]:
-    """Detect author / year / journal cues in a citation-style query.
+INITIAL_RE = re.compile(r"^[A-Za-z](?:\.|-?[A-Za-z]\.?)?$")
 
-    'Zhao 2013 Tibet Lg Q' -> author=['Zhao'], year=2013, keywords='Tibet Lg Q'
-    'Zhao EPSL Lg Q tibet'  -> author=['Zhao'], journal=EPSL, keywords='Lg Q tibet'
+
+def _author_swap_variants(initial: str, surname: str) -> list[tuple[str, str]]:
+    """Generate spoonerism swaps such as ('T', 'Pan') -> [('P', 'Tan')]."""
+    init_c = re.sub(r"[^A-Za-z]", "", initial or "")[:1]
+    sur_c = re.sub(r"[^A-Za-z\-']", "", surname or "")
+    if not init_c or len(sur_c) < 2 or init_c.lower() == sur_c[0].lower():
+        return []
+    swapped_init = sur_c[0].upper()
+    swapped_sur = init_c.upper() + sur_c[1:].lower()
+    return [(swapped_init, swapped_sur)]
+
+
+def parse_study_query(raw_query: str) -> dict[str, Any]:
+    """Detect author (with optional initial), year, journal, and keywords in citation queries.
+
+    Examples:
+      'Zhao 2013 Tibet EPSL'      -> author=['Zhao'], year=2013, journal=EPSL, keywords='Tibet'
+      'P Tan 2023 gondwana S wave'-> initial='P', author=['Tan'], year=2023, journal=Gondwana, keywords='S wave'
+      'T Pan 2023'                -> initial='T', author=['Pan'], swap_candidates=[('P', 'Tan')], year=2023
     """
     text = re.sub(r"\s+", " ", (raw_query or "").strip())
     year_m = YEAR_RE.search(text)
@@ -289,30 +305,55 @@ def parse_study_query(raw_query: str) -> dict[str, Any]:
             continue
         remaining.append(tok)
 
+    author_initial = ""
     authors: list[str] = []
     has_cue = bool(year or journal_issn)
     idx = 0
-    while idx < len(remaining) and len(authors) < 2:
-        tok = remaining[idx]
-        core = re.sub(r"[^A-Za-z\-']", "", tok)
-        is_name = (
-            len(core) >= 3
-            and core.lower() not in STUDY_VOCABULARY
-            and core.lower() not in PROPER_NOUNS
-            and (has_cue or core[0].isupper())
-        )
-        if not is_name:
-            break
-        authors.append(core.capitalize() if core.islower() else core)
-        idx += 1
-    # a lone capitalised word with no other cues is ambiguous -> only accept with extra keywords
-    if authors and not has_cue and len(remaining) - len(authors) < 2:
+
+    # Handle leading initial(s) like "P Tan", "P. Tan", "L.-F. Zhao", "T Pan"
+    if len(remaining) >= 2 and INITIAL_RE.match(remaining[0]):
+        next_core = re.sub(r"[^A-Za-z\-']", "", remaining[1])
+        if (
+            len(next_core) >= 2
+            and next_core.lower() not in STUDY_VOCABULARY
+            and next_core.lower() not in PROPER_NOUNS
+            and (has_cue or next_core[0].isupper())
+        ):
+            author_initial = re.sub(r"[^A-Za-z]", "", remaining[0])[0].upper()
+            authors.append(next_core.capitalize() if next_core.islower() else next_core)
+            idx = 2
+
+    if not authors:
+        while idx < len(remaining) and len(authors) < 2:
+            tok = remaining[idx]
+            core = re.sub(r"[^A-Za-z\-']", "", tok)
+            min_len = 2 if has_cue else 3
+            is_name = (
+                len(core) >= min_len
+                and core.lower() not in STUDY_VOCABULARY
+                and core.lower() not in PROPER_NOUNS
+                and (has_cue or core[0].isupper())
+            )
+            if not is_name:
+                break
+            authors.append(core.capitalize() if core.islower() else core)
+            idx += 1
+
+    # A lone capitalised word with no other cues is ambiguous -> require extra keywords
+    if authors and not author_initial and not has_cue and len(remaining) - len(authors) < 2:
         authors = []
         idx = 0
 
+    swap_candidates = (
+        _author_swap_variants(author_initial, authors[0])
+        if author_initial and authors
+        else []
+    )
     keywords = " ".join(remaining[idx:])
     return {
+        "author_initial": author_initial,
         "authors": authors,
+        "swap_candidates": swap_candidates,
         "year": year,
         "journal_issn": journal_issn,
         "journal_label": journal_label,
@@ -320,20 +361,60 @@ def parse_study_query(raw_query: str) -> dict[str, Any]:
     }
 
 
-def _first_author_matches(work: dict[str, Any], surname: str) -> bool:
-    auths = work.get("authorships") or []
-    if not auths:
+def _name_matches(display_name: str, surname: str, initial: str = "") -> bool:
+    tokens = re.findall(r"[a-z\-']+", (display_name or "").lower())
+    if not tokens or surname.lower() not in tokens:
         return False
-    name = ((auths[0].get("author") or {}).get("display_name") or "").lower()
-    return surname.lower() in re.findall(r"[a-z\-']+", name)
+    if not initial:
+        return True
+    init_l = initial.lower()
+    # Given name (first token or any non-surname token) starts with the initial
+    other_tokens = [t for t in tokens if t != surname.lower()]
+    return any(t.startswith(init_l) for t in other_tokens) or tokens[0].startswith(init_l)
 
 
-def _any_author_matches(work: dict[str, Any], surname: str) -> bool:
-    for au in work.get("authorships") or []:
-        name = ((au.get("author") or {}).get("display_name") or "").lower()
-        if surname.lower() in re.findall(r"[a-z\-']+", name):
-            return True
-    return False
+def _author_match_score(
+    authors_list: list[str],
+    surname: str,
+    initial: str,
+    swap_candidates: list[tuple[str, str]],
+) -> tuple[float, bool]:
+    """Score author match against exact (initial, surname) and spoonerism swaps.
+
+    Returns (bonus_score, matched_via_swap).
+    """
+    if not surname or not authors_list:
+        return 0.0, False
+
+    first = authors_list[0]
+    if _name_matches(first, surname, initial):
+        return 60.0 if initial else 48.0, False
+    if initial and _name_matches(first, surname, ""):
+        return 36.0, False
+
+    for sw_init, sw_sur in swap_candidates:
+        if _name_matches(first, sw_sur, sw_init):
+            return 54.0, True
+        if _name_matches(first, sw_sur, ""):
+            return 34.0, True
+
+    for au in authors_list[1:]:
+        if _name_matches(au, surname, initial):
+            return 24.0, False
+        if _name_matches(au, surname, ""):
+            return 16.0, False
+        for sw_init, sw_sur in swap_candidates:
+            if _name_matches(au, sw_sur, sw_init):
+                return 22.0, True
+
+    # Fuzzy surname similarity on first author as last resort
+    first_tokens = re.findall(r"[a-z\-']+", first.lower())
+    if first_tokens:
+        best_ratio = max(difflib.SequenceMatcher(None, surname.lower(), t).ratio() for t in first_tokens)
+        if best_ratio >= 0.78:
+            return 14.0, True
+
+    return 0.0, False
 
 
 async def run_live_study_search(
@@ -343,98 +424,192 @@ async def run_live_study_search(
     limit: int = 35,
     query_engine: QueryEngine | None = None,
 ) -> dict[str, Any]:
-    """Study search with citation-style detection (author / year / journal / keywords)."""
+    """Study search with citation-style detection, initial/surname swap tolerance, and Crossref fallback."""
     parsed = parse_study_query(query)
     if not (parsed["authors"] or parsed["year"] or parsed["journal_issn"]):
         return await _run_plain_study_search(query, sort, field_scope, limit, query_engine)
 
     kw_text, kw_corrected = normalize_study_query(parsed["keywords"])
     surname = parsed["authors"][0] if parsed["authors"] else ""
+    initial = parsed["author_initial"]
+    swap_candidates: list[tuple[str, str]] = parsed["swap_candidates"]
     year = parsed["year"]
     issn = parsed["journal_issn"]
 
+    qe = query_engine or QueryEngine()
     kw_filter = ""
+    kw_terms: list[str] = []
     if kw_text.strip():
-        qe = query_engine or QueryEngine()
         compiled = qe.compile_plan(kw_text)
         kw_filter = f"title_and_abstract.search:{quote(sanitize_openalex_query(compiled.openalex_boolean), safe='')}"
+        kw_terms = list(
+            dict.fromkeys(
+                [t.lower() for t in TOKEN_WORD_RE.findall(kw_text) if len(t) >= 2]
+                + compiled.anchor_terms
+            )
+        )
 
-    base_filters = ["type:article|preprint"]
     scope = str(field_scope or "").strip().lower()
-    if scope and scope != "all" and scope.isdigit():
-        base_filters.insert(0, f"primary_topic.field.id:{scope}")
-    if surname:
-        base_filters.append(f"raw_author_name.search:{quote(surname, safe='')}")
+    field_f = f"primary_topic.field.id:{scope}" if (scope and scope != "all" and scope.isdigit()) else ""
 
-    def build(year_filter: str, use_issn: bool, use_kw: bool) -> str:
-        filters = list(base_filters)
-        if year_filter:
-            filters.append(year_filter)
+    def build_oal(author_q: str, year_f: str, use_issn: bool, use_kw: bool) -> str:
+        filters = ["type:article|preprint"]
+        if field_f and not use_issn:
+            filters.insert(0, field_f)
+        if author_q:
+            filters.append(f"raw_author_name.search:{quote(author_q, safe='')}")
+        if year_f:
+            filters.append(year_f)
         if use_issn and issn:
             filters.append(f"primary_location.source.issn:{issn}")
         if use_kw and kw_filter:
             filters.append(kw_filter)
         return (
             "https://api.openalex.org/works?filter=" + ",".join(filters)
-            + "&sort=cited_by_count:desc&per-page=50"
+            + "&sort=cited_by_count:desc&per-page=35"
         )
 
-    attempts: list[tuple[int, str]] = []
-    if year:
-        attempts.append((0, build(f"publication_year:{year}", True, True)))
-        attempts.append((1, build(f"publication_year:{year - 1}|{year}|{year + 1}", True, True)))
-        attempts.append((2, build(f"publication_year:{year - 1}|{year}|{year + 1}", False, True)))
-        attempts.append((3, build(f"publication_year:{year}", True, False)))
-    else:
-        attempts.append((0, build("", True, True)))
-        attempts.append((2, build("", False, True)))
-    attempts.append((4, build("", False, False)))
+    def build_cr(author_q: str, use_kw: bool, use_issn: bool, year_val: int | None) -> str:
+        params: list[str] = []
+        if author_q and not use_kw:
+            params.append(f"query.author={quote(author_q, safe='')}")
+        else:
+            q_bits = [b for b in (author_q, kw_text.strip() if use_kw else "") if b]
+            if q_bits:
+                params.append(f"query={quote(' '.join(q_bits), safe='')}")
+        c_filters: list[str] = []
+        if use_issn and issn:
+            c_filters.append(f"issn:{issn}")
+        if year_val:
+            c_filters.append(f"from-pub-date:{year_val}-01-01")
+            c_filters.append(f"until-pub-date:{year_val}-12-31")
+        if c_filters:
+            params.append("filter=" + ",".join(c_filters))
+        params.append("rows=30")
+        return "https://api.crossref.org/works?" + "&".join(params)
+
+    author_variants: list[tuple[str, str]] = []
+    if surname:
+        author_variants.append((initial, surname))
+    for sw_init, sw_sur in swap_candidates:
+        author_variants.append((sw_init, sw_sur))
+
+    oal_urls: list[tuple[int, str]] = []
+    cr_urls: list[tuple[int, str]] = []
+
+    for v_idx, (_vi, v_sur) in enumerate(author_variants or [("", "")]):
+        base_tier = v_idx * 2
+        if year:
+            oal_urls.append((base_tier, build_oal(v_sur, f"publication_year:{year}", True, True)))
+            oal_urls.append((base_tier + 1, build_oal(v_sur, f"publication_year:{year}", True, False)))
+            cr_urls.append((base_tier, build_cr(v_sur, False, True, year)))
+            if kw_text.strip():
+                cr_urls.append((base_tier + 1, build_cr(v_sur, True, True, year)))
+        else:
+            oal_urls.append((base_tier, build_oal(v_sur, "", True, True)))
+            cr_urls.append((base_tier, build_cr(v_sur, True, True, None)))
+
+    # If still sparse and year+issn exist, allow relaxing author completely
+    if year and issn:
+        cr_urls.append((6, build_cr("", True, True, year)))
 
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-    found: dict[str, tuple[int, dict[str, Any], dict[str, Any]]] = {}
+    found: dict[str, tuple[int, dict[str, Any]]] = {}
+
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
-        for tier, url in attempts:
-            if tier >= 3 and found:
+        # 1. Try OpenAlex first (fast when key/budget available), stop early on 429
+        for tier, url in oal_urls:
+            if recently_rate_limited(window=30.0):
                 break
             try:
                 resp = await client.get(with_key(url))
             except Exception:
                 continue
             note_response(resp.status_code)
+            if resp.status_code == 429:
+                break
             if resp.status_code != 200:
                 continue
             for w in resp.json().get("results") or []:
                 p = parse_openalex_work(w)
                 if p["title"] and p["canonical_id"] not in found:
-                    found[p["canonical_id"]] = (tier, p, w)
-            if len(found) >= 15:
+                    found[p["canonical_id"]] = (tier, p)
+            if len(found) >= 15 and not swap_candidates:
                 break
 
-    def rank(entry: tuple[int, dict[str, Any], dict[str, Any]]) -> tuple[float, int]:
-        tier, p, w = entry
-        bonus = 0.0
-        if surname:
-            if _first_author_matches(w, surname):
-                bonus += 40
-            elif _any_author_matches(w, surname):
-                bonus += 15
-        if year and (p.get("pub_date") or "").startswith(str(year)):
-            bonus += 20
-        if issn and (p.get("issn") or "").lower() == issn.lower():
-            bonus += 15
-        return (bonus - tier * 12, int(p.get("cited_by_count") or 0))
+        # 2. Always query Crossref for primary + swap author (free, zero daily dollar cap)
+        cr_tasks = [client.get(url) for _t, url in cr_urls[:4]]
+        cr_resps = await asyncio.gather(*cr_tasks, return_exceptions=True)
+        for (tier, _url), resp in zip(cr_urls[:4], cr_resps):
+            if isinstance(resp, Exception) or resp.status_code != 200:
+                continue
+            for item in (resp.json().get("message") or {}).get("items") or []:
+                p = parse_crossref_work(item)
+                if not p["title"]:
+                    continue
+                cid = p["canonical_id"]
+                if cid not in found:
+                    found[cid] = (tier, p)
+                else:
+                    # Enrich missing citation count or authors
+                    prev_tier, prev_p = found[cid]
+                    if p["cited_by_count"] > prev_p.get("cited_by_count", 0):
+                        prev_p["cited_by_count"] = p["cited_by_count"]
+                    if len(p["authors"]) > len(prev_p.get("authors") or []):
+                        prev_p["authors"] = p["authors"]
+                    found[cid] = (min(prev_tier, tier), prev_p)
 
-    ordered = sorted(found.values(), key=rank, reverse=True)[:limit]
-    terms = [t.lower() for t in TOKEN_WORD_RE.findall(kw_text) if len(t) >= 2]
+    # Filter & rank all collected candidates accurately
+    scored_entries: list[tuple[float, int, bool, dict[str, Any]]] = []
+    for tier, p in found.values():
+        au_bonus, via_swap = _author_match_score(p.get("authors") or [], surname, initial, swap_candidates)
+        # Skip unrelated authors when user explicitly named an author
+        if surname and au_bonus == 0.0:
+            continue
+
+        year_bonus = 0.0
+        pub_year = (p.get("pub_date") or "")[:4]
+        if year and pub_year.isdigit():
+            diff = abs(int(pub_year) - year)
+            if diff == 0:
+                year_bonus = 25.0
+            elif diff == 1:
+                year_bonus = 8.0
+            else:
+                continue  # Wrong year for an explicit year citation query
+
+        issn_bonus = 20.0 if (issn and (p.get("issn") or "").lower() == issn.lower()) else 0.0
+
+        kw_bonus = 0.0
+        if kw_terms:
+            hay = f"{p.get('title', '')} {p.get('abstract', '')}".lower()
+            hits = sum(1 for t in kw_terms if t in hay)
+            kw_bonus = min(36.0, hits * 14.0)
+
+        cites = int(p.get("cited_by_count") or 0)
+        cite_bonus = min(18.0, cites * 0.12)
+        total_score = au_bonus + year_bonus + issn_bonus + kw_bonus + cite_bonus - tier * 1.5
+        scored_entries.append((total_score, cites, via_swap, p))
+
+    scored_entries.sort(key=lambda e: (e[0], e[1]), reverse=True)
+    ordered = scored_entries[:limit]
+
     items: list[dict[str, Any]] = []
-    for idx, (_tier, p, _w) in enumerate(ordered):
-        p["matched_terms"] = terms
+    matched_swap_label = ""
+    for idx, (_sc, _cites, via_swap, p) in enumerate(ordered):
+        if idx == 0 and via_swap and p.get("authors"):
+            matched_swap_label = p["authors"][0]
+        p["matched_terms"] = kw_terms
         p["score"] = max(50.0, 96.0 - idx * 1.1)
         items.append(p)
 
     parts: list[str] = []
     if surname:
-        parts.append(f"author {' & '.join(parsed['authors'])}")
+        au_disp = f"{initial}. {surname}" if initial else surname
+        if matched_swap_label:
+            parts.append(f"author {matched_swap_label} (from {au_disp})")
+        else:
+            parts.append(f"author {au_disp}")
     if year:
         parts.append(str(year))
     if parsed["journal_label"]:
@@ -442,13 +617,14 @@ async def run_live_study_search(
     if kw_text.strip():
         parts.append(f'"{kw_text}"')
     interpretation = " · ".join(parts)
+
     scholar_q = " ".join(
-        x for x in [("author:" + surname) if surname else "", kw_text, str(year or "")] if x
+        x for x in [f"{initial} {surname}".strip() if surname else "", parsed["journal_label"], kw_text, str(year or "")] if x
     )
     return {
         "query": query,
         "effective_query": interpretation,
-        "was_corrected": kw_corrected,
+        "was_corrected": kw_corrected or bool(matched_swap_label),
         "interpretation": interpretation,
         "error": BUDGET_MESSAGE if (not items and recently_rate_limited()) else "",
         "items": items,

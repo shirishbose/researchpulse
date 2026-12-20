@@ -223,6 +223,24 @@ class ResearchPulseCoreTests(unittest.TestCase):
         self.assertEqual(p2["journal_label"], "EPSL")
         self.assertIn("Lg", p2["keywords"])
 
+        p3 = parse_study_query("Zhao 2013 Tibet EPSL")
+        self.assertEqual(p3["authors"], ["Zhao"])
+        self.assertEqual(p3["year"], 2013)
+        self.assertEqual(p3["journal_issn"], "0012-821X")
+        self.assertEqual(p3["keywords"], "Tibet")
+
+        p4 = parse_study_query("P Tan 2023 gondwana S wave")
+        self.assertEqual(p4["author_initial"], "P")
+        self.assertEqual(p4["authors"], ["Tan"])
+        self.assertEqual(p4["year"], 2023)
+        self.assertEqual(p4["journal_issn"], "1342-937X")
+        self.assertEqual(p4["keywords"], "S wave")
+
+        p5 = parse_study_query("T Pan 2023 gondwana S wave")
+        self.assertEqual(p5["author_initial"], "T")
+        self.assertEqual(p5["authors"], ["Pan"])
+        self.assertEqual(p5["swap_candidates"], [("P", "Tan")])
+
     def test_journal_styles_and_thumbnails(self) -> None:
         s_cee = get_journal_style("Communications Earth & Environment", "2662-4435")
         s_ng = get_journal_style("Nature Geoscience", "1752-0894")

@@ -132,6 +132,20 @@ concepts:
       - "intrinsic attenuation"
       - "attenuation"
 
+  s_wave:
+    triggers:
+      - "s wave"
+      - "s-wave"
+      - "shear wave"
+      - "shear-wave"
+    expansion: '("S-wave" OR "S wave" OR "shear wave" OR "shear-wave" OR "Vs")'
+    anchor_terms:
+      - "s-wave"
+      - "s wave"
+      - "shear wave"
+      - "shear-wave"
+      - "ambient noise"
+
 conversational_stopwords:
   - "paper"
   - "papers"
