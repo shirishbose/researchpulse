@@ -241,6 +241,11 @@ class ResearchPulseCoreTests(unittest.TestCase):
         self.assertEqual(p5["authors"], ["Pan"])
         self.assertEqual(p5["swap_candidates"], [("P", "Tan")])
 
+        p6 = parse_study_query("crustal Lg kennet")
+        self.assertEqual(p6["authors"], ["Kennet"])
+        self.assertIn("Kennett", p6["spelling_variants"])
+        self.assertEqual(p6["keywords"], "crustal Lg")
+
     def test_journal_styles_and_thumbnails(self) -> None:
         s_cee = get_journal_style("Communications Earth & Environment", "2662-4435")
         s_ng = get_journal_style("Nature Geoscience", "1752-0894")

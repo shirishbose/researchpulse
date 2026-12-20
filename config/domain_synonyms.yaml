@@ -11,7 +11,8 @@ concepts:
       - "lg attenuation"
       - "lg-wave"
       - "lg wave"
-    expansion: '("Lg Q" OR "LgQ" OR "Lg-wave Q" OR "Lg attenuation" OR "Lg-wave attenuation" OR "crustal Lg")'
+      - "lg"
+    expansion: '("Lg Q" OR "LgQ" OR "Lg-wave Q" OR "Lg attenuation" OR "Lg-wave attenuation" OR "crustal Lg" OR "guided wave")'
     anchor_terms:
       - "lg q"
       - "lgq"
@@ -20,6 +21,7 @@ concepts:
       - "lg wave"
       - "lg attenuation"
       - "crustal lg"
+      - "guided wave"
       - "q_lg"
 
   slab_tear:

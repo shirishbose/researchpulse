@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import math
 import re
 from typing import Any
 from urllib.parse import quote, quote_plus
@@ -266,6 +267,39 @@ YEAR_RE = re.compile(r"(?<!\d)(19[5-9]\d|20[0-3]\d)(?!\d)")
 
 
 INITIAL_RE = re.compile(r"^[A-Za-z](?:\.|-?[A-Za-z]\.?)?$")
+PHASE_TERMS: set[str] = {
+    "lg", "lgq", "qlg", "sn", "pn", "pg", "rg", "vs", "vp", "qc", "q0", "sks", "ps", "sp",
+}
+DOUBLEABLE_CONSONANTS = set("bdfgklmnprstz")
+
+
+def _surname_spelling_variants(surname: str) -> list[str]:
+    """Generate common spelling typo variants (e.g. 'Kennet' -> ['Kennett'], 'Mitchel' -> ['Mitchell'])."""
+    s = re.sub(r"[^A-Za-z\-']", "", surname or "")
+    if len(s) < 4:
+        return []
+    variants: list[str] = []
+    # 1. Missing double final consonant (Kennet -> Kennett, Mitchel -> Mitchell, Herman -> Hermann)
+    if s[-1].lower() in DOUBLEABLE_CONSONANTS and s[-1].lower() != s[-2].lower():
+        variants.append(s + s[-1].lower())
+    # 2. Deduplicated double consonant (Kennett -> Kennet, Tapponnier -> Tapponier)
+    dedup = re.sub(r"([A-Za-z])\1+", r"\1", s)
+    if dedup.lower() != s.lower() and len(dedup) >= 3:
+        variants.append(dedup)
+    # 3. Missing double internal consonant right before trailing -er / -or / -el / -on / -en
+    for suf in ("er", "or", "el", "on", "en", "ar", "ier"):
+        if s.lower().endswith(suf) and len(s) > len(suf) + 2:
+            stem = s[: -len(suf)]
+            if stem[-1].lower() in DOUBLEABLE_CONSONANTS and stem[-1].lower() != stem[-2].lower():
+                variants.append(stem + stem[-1].lower() + s[-len(suf):])
+    # Deduplicate preserving order
+    out: list[str] = []
+    seen = {s.lower()}
+    for v in variants:
+        if v.lower() not in seen:
+            seen.add(v.lower())
+            out.append(v)
+    return out[:2]
 
 
 def _author_swap_variants(initial: str, surname: str) -> list[tuple[str, str]]:
@@ -324,7 +358,6 @@ def parse_study_query(raw_query: str) -> dict[str, Any]:
             idx = 2
 
     if not authors:
-        phase_terms = {"lg", "lgq", "qlg", "sn", "pn", "pg", "rg", "vs", "vp", "qc", "q0", "sks", "ps", "sp"}
         if idx < len(remaining):
             tok = remaining[idx]
             core = re.sub(r"[^A-Za-z\-']", "", tok)
@@ -333,7 +366,7 @@ def parse_study_query(raw_query: str) -> dict[str, Any]:
                 len(core) >= min_len
                 and core.lower() not in STUDY_VOCABULARY
                 and core.lower() not in PROPER_NOUNS
-                and core.lower() not in phase_terms
+                and core.lower() not in PHASE_TERMS
                 and (has_cue or core[0].isupper())
             )
             if is_name:
@@ -345,16 +378,46 @@ def parse_study_query(raw_query: str) -> dict[str, Any]:
         authors = []
         idx = 0
 
+    kw_tokens = list(remaining[idx:])
+
+    # Detect an unrecognized trailing/embedded surname when all other tokens are known domain/phase terms
+    # e.g. "crustal Lg kennet" -> author=['Kennet'], keywords='crustal Lg'
+    if not authors and len(kw_tokens) >= 2:
+        known_mask: list[bool] = []
+        unknown_indices: list[int] = []
+        for i, tok in enumerate(kw_tokens):
+            core = re.sub(r"[^A-Za-z\-']", "", tok)
+            core_l = core.lower()
+            is_known = (
+                core_l in STUDY_VOCABULARY
+                or core_l in PROPER_NOUNS
+                or core_l in PHASE_TERMS
+                or len(core) <= 2
+            )
+            known_mask.append(is_known)
+            if not is_known and core.isalpha() and len(core) >= 4:
+                # Only treat as author if it is NOT a close typo of a domain/region term
+                if not difflib.get_close_matches(core_l, STUDY_VOCABULARY, n=1, cutoff=0.83):
+                    unknown_indices.append(i)
+        if len(unknown_indices) == 1 and sum(known_mask) >= 1:
+            u_idx = unknown_indices[0]
+            if u_idx in (0, len(kw_tokens) - 1):
+                core = re.sub(r"[^A-Za-z\-']", "", kw_tokens[u_idx])
+                authors.append(core.capitalize() if core.islower() else core)
+                kw_tokens.pop(u_idx)
+
     swap_candidates = (
         _author_swap_variants(author_initial, authors[0])
         if author_initial and authors
         else []
     )
-    keywords = " ".join(remaining[idx:])
+    spelling_variants = _surname_spelling_variants(authors[0]) if authors else []
+    keywords = " ".join(kw_tokens)
     return {
         "author_initial": author_initial,
         "authors": authors,
         "swap_candidates": swap_candidates,
+        "spelling_variants": spelling_variants,
         "year": year,
         "journal_issn": journal_issn,
         "journal_label": journal_label,
@@ -433,13 +496,16 @@ async def run_live_study_search(
     kw_text, kw_corrected = normalize_study_query(parsed["keywords"])
     surname = parsed["authors"][0] if parsed["authors"] else ""
     initial = parsed["author_initial"]
-    swap_candidates: list[tuple[str, str]] = parsed["swap_candidates"]
+    swap_candidates: list[tuple[str, str]] = list(parsed["swap_candidates"])
+    for sp_var in parsed.get("spelling_variants") or []:
+        swap_candidates.append((initial, sp_var))
     year = parsed["year"]
     issn = parsed["journal_issn"]
 
     qe = query_engine or QueryEngine()
     kw_filter = ""
     kw_terms: list[str] = []
+    cr_kw_expanded = kw_text.strip()
     if kw_text.strip():
         compiled = qe.compile_plan(kw_text)
         kw_filter = f"title_and_abstract.search:{quote(sanitize_openalex_query(compiled.openalex_boolean), safe='')}"
@@ -449,6 +515,10 @@ async def run_live_study_search(
                 + compiled.anchor_terms
             )
         )
+        # Include helpful domain expansion words (e.g. "guided wave" for "Lg") in Crossref query
+        extra_cr = [t for t in ("guided wave",) if t in compiled.anchor_terms and t not in cr_kw_expanded.lower()]
+        if extra_cr:
+            cr_kw_expanded = f"{cr_kw_expanded} {' '.join(extra_cr)}".strip()
 
     scope = str(field_scope or "").strip().lower()
     field_f = f"primary_topic.field.id:{scope}" if (scope and scope != "all" and scope.isdigit()) else ""
@@ -470,12 +540,16 @@ async def run_live_study_search(
             + "&sort=cited_by_count:desc&per-page=35"
         )
 
-    def build_cr(author_q: str, use_kw: bool, use_issn: bool, year_val: int | None) -> str:
+    def build_cr(author_q: str, use_kw: bool, use_issn: bool, year_val: int | None, cr_kw: str = "") -> str:
         params: list[str] = []
+        kw_val = (cr_kw or kw_text).strip()
         if author_q and not use_kw:
             params.append(f"query.author={quote(author_q, safe='')}")
+        elif author_q and use_kw and kw_val:
+            params.append(f"query.author={quote(author_q, safe='')}")
+            params.append(f"query={quote(kw_val, safe='')}")
         else:
-            q_bits = [b for b in (author_q, kw_text.strip() if use_kw else "") if b]
+            q_bits = [b for b in (author_q, kw_val if use_kw else "") if b]
             if q_bits:
                 params.append(f"query={quote(' '.join(q_bits), safe='')}")
         c_filters: list[str] = []
@@ -493,7 +567,8 @@ async def run_live_study_search(
     if surname:
         author_variants.append((initial, surname))
     for sw_init, sw_sur in swap_candidates:
-        author_variants.append((sw_init, sw_sur))
+        if (sw_init, sw_sur) not in author_variants:
+            author_variants.append((sw_init, sw_sur))
 
     oal_urls: list[tuple[int, str]] = []
     cr_urls: list[tuple[int, str]] = []
@@ -505,10 +580,12 @@ async def run_live_study_search(
             oal_urls.append((base_tier + 1, build_oal(v_sur, f"publication_year:{year}", True, False)))
             cr_urls.append((base_tier, build_cr(v_sur, False, True, year)))
             if kw_text.strip():
-                cr_urls.append((base_tier + 1, build_cr(v_sur, True, True, year)))
+                cr_urls.append((base_tier + 1, build_cr(v_sur, True, True, year, cr_kw=cr_kw_expanded)))
         else:
             oal_urls.append((base_tier, build_oal(v_sur, "", True, True)))
-            cr_urls.append((base_tier, build_cr(v_sur, True, True, None)))
+            cr_urls.append((base_tier, build_cr(v_sur, True, True, None, cr_kw=cr_kw_expanded)))
+            if cr_kw_expanded != kw_text.strip():
+                cr_urls.append((base_tier + 1, build_cr(v_sur, True, True, None, cr_kw=kw_text)))
 
     # If still sparse and year+issn exist, allow relaxing author completely
     if year and issn:
@@ -584,11 +661,24 @@ async def run_live_study_search(
         kw_bonus = 0.0
         if kw_terms:
             hay = f"{p.get('title', '')} {p.get('abstract', '')}".lower()
-            hits = sum(1 for t in kw_terms if t in hay)
-            kw_bonus = min(36.0, hits * 14.0)
+            hay_norm = re.sub(r"[-/]+", " ", hay)
+            hits = 0
+            for t in kw_terms:
+                if len(t) <= 3:
+                    if re.search(rf"\b{re.escape(t)}\b", hay_norm):
+                        hits += 1
+                elif t in hay_norm:
+                    hits += 1
+            anchor_hits = 0
+            if compiled and compiled.anchor_terms:
+                for a in compiled.anchor_terms:
+                    a_norm = re.sub(r"[-/]+", " ", a.lower()).strip()
+                    if len(a_norm) >= 4 and a_norm not in kw_terms and a_norm in hay_norm:
+                        anchor_hits += 1
+            kw_bonus = min(36.0, hits * 14.0 + anchor_hits * 10.0)
 
         cites = int(p.get("cited_by_count") or 0)
-        cite_bonus = min(18.0, cites * 0.12)
+        cite_bonus = min(30.0, math.log1p(max(0, cites)) * 6.5)
         total_score = au_bonus + year_bonus + issn_bonus + kw_bonus + cite_bonus - tier * 1.5
         scored_entries.append((total_score, cites, via_swap, p))
 
