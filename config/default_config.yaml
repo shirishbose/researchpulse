@@ -1,0 +1,231 @@
+settings:
+  host: "127.0.0.1"
+  port: 8765
+  rss_poll_minutes: 90
+  api_poll_minutes: 240
+  lookback_days: 365
+  desktop_notifications: true
+  notify_min_score: 65
+  orcid_id: ""
+  use_llm_triage: false
+  llm_model: "google/gemini-2.5-flash"
+
+plans:
+  - id: "plan-slab-tear-tibet"
+    title: "Slab tear evidences in Tibet"
+    enabled: true
+    custom_query: ""
+    boost_terms:
+      - "tear"
+      - "tearing"
+      - "break-off"
+      - "fragmentation"
+      - "Indian slab"
+      - "Tibet"
+
+  - id: "plan-tibet-geodynamics"
+    title: "Geodynamic evolution of Tibet"
+    enabled: true
+    custom_query: ""
+    boost_terms:
+      - "geodynamic"
+      - "evolution"
+      - "lithosphere"
+      - "subduction"
+      - "extrusion"
+      - "Tibet"
+
+  - id: "plan-lgq"
+    title: "LgQ papers new"
+    enabled: true
+    custom_query: ""
+    boost_terms:
+      - "Lg Q"
+      - "LgQ"
+      - "Lg attenuation"
+      - "Q0"
+      - "crustal attenuation"
+      - "two-station"
+
+researchers:
+  - id: "res-moresi"
+    name: "Louis Moresi"
+    openalex_ids:
+      - "A5027423843"
+      - "A5093108429"
+    affiliation_hint: "Australian National University"
+    earth_science_only: true
+    orcid: ""
+    enabled: true
+
+  - id: "res-liang-zhao"
+    name: "Liang Zhao"
+    openalex_ids: []
+    affiliation_hint: "Institute of Geology and Geophysics"
+    earth_science_only: true
+    orcid: ""
+    enabled: true
+
+  - id: "res-dapeng-zhao"
+    name: "Dapeng Zhao"
+    openalex_ids:
+      - "A5013582768"
+      - "A5028971435"
+    affiliation_hint: "Tohoku University"
+    earth_science_only: true
+    orcid: ""
+    enabled: true
+
+  - id: "res-junmeng-zhao"
+    name: "Junmeng Zhao"
+    openalex_ids:
+      - "A5108036124"
+    affiliation_hint: "Institute of Tibetan Plateau Research"
+    earth_science_only: true
+    orcid: ""
+    enabled: false
+
+journals:
+  - id: "jgr-solid-earth"
+    name: "Journal of Geophysical Research: Solid Earth"
+    short_name: "JGR Solid Earth"
+    rss_url: "https://agupubs.onlinelibrary.wiley.com/feed/21699356/most-recent"
+    issn: "2169-9356"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "grl"
+    name: "Geophysical Research Letters"
+    short_name: "GRL"
+    rss_url: "https://agupubs.onlinelibrary.wiley.com/feed/19448007/most-recent"
+    issn: "1944-8007"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "g3"
+    name: "Geochemistry, Geophysics, Geosystems"
+    short_name: "G3"
+    rss_url: "https://agupubs.onlinelibrary.wiley.com/feed/15252027/most-recent"
+    issn: "1525-2027"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "tectonics"
+    name: "Tectonics"
+    short_name: "Tectonics"
+    rss_url: "https://agupubs.onlinelibrary.wiley.com/feed/19449194/most-recent"
+    issn: "1944-9194"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "gji"
+    name: "Geophysical Journal International"
+    short_name: "GJI"
+    rss_url: "https://academic.oup.com/rss/site_5295/3161.xml"
+    issn: "0956-540X"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "epsl"
+    name: "Earth and Planetary Science Letters"
+    short_name: "EPSL"
+    rss_url: "https://rss.sciencedirect.com/publication/science/0012821X"
+    issn: "0012-821X"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "tectonophysics"
+    name: "Tectonophysics"
+    short_name: "Tectonophysics"
+    rss_url: "https://rss.sciencedirect.com/publication/science/00401951"
+    issn: "0040-1951"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "pepi"
+    name: "Physics of the Earth and Planetary Interiors"
+    short_name: "PEPI"
+    rss_url: "https://rss.sciencedirect.com/publication/science/00319201"
+    issn: "0031-9201"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "gondwana-research"
+    name: "Gondwana Research"
+    short_name: "Gondwana Res."
+    rss_url: "https://rss.sciencedirect.com/publication/science/1342937X"
+    issn: "1342-937X"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "nature-geoscience"
+    name: "Nature Geoscience"
+    short_name: "Nat. Geosci."
+    rss_url: "https://www.nature.com/ngeo.rss"
+    issn: "1752-0894"
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "arxiv-geoph"
+    name: "arXiv Geophysics (physics.geo-ph)"
+    short_name: "arXiv geo-ph"
+    rss_url: "https://export.arxiv.org/api/query?search_query=cat:physics.geo-ph&sortBy=submittedDate&sortOrder=descending&max_results=20"
+    issn: ""
+    openalex_source_id: ""
+    tier: 1
+    enabled: true
+
+  - id: "geology"
+    name: "Geology"
+    short_name: "Geology"
+    rss_url: ""
+    issn: "0091-7613"
+    openalex_source_id: "S56162041"
+    tier: 1
+    enabled: true
+
+  - id: "bssa"
+    name: "Bulletin of the Seismological Society of America"
+    short_name: "BSSA"
+    rss_url: ""
+    issn: "0037-1106"
+    openalex_source_id: "S59098468"
+    tier: 1
+    enabled: true
+
+  - id: "srl"
+    name: "Seismological Research Letters"
+    short_name: "SRL"
+    rss_url: ""
+    issn: "0895-0695"
+    openalex_source_id: "S183957208"
+    tier: 1
+    enabled: true
+
+  - id: "science-china-earth"
+    name: "Science China Earth Sciences"
+    short_name: "Sci. China Earth"
+    rss_url: ""
+    issn: "1674-7313"
+    openalex_source_id: "S203062545"
+    tier: 1
+    enabled: true
+
+  - id: "earth-science-reviews"
+    name: "Earth-Science Reviews"
+    short_name: "Earth-Sci. Rev."
+    rss_url: ""
+    issn: "0012-8252"
+    openalex_source_id: "S40187045"
+    tier: 1
+    enabled: true

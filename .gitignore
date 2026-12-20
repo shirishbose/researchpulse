@@ -1,0 +1,15 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local runtime state & credentials
+.env
+data/*.db
+data/*.db-*
+data/user_config.yaml
+data/widget-profile/
+data/*.log

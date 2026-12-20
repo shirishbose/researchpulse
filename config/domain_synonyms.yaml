@@ -1,0 +1,185 @@
+# Geophysics & Seismology Domain Synonym Lexicon
+# NOTE: Never put commas (,) or colons (:) inside expansion strings,
+# because OpenAlex reserves them as filter query delimiters.
+
+concepts:
+  lgq:
+    triggers:
+      - "lgq"
+      - "lg q"
+      - "qlg"
+      - "lg attenuation"
+      - "lg-wave"
+      - "lg wave"
+    expansion: '("Lg Q" OR "LgQ" OR "Lg-wave Q" OR "Lg attenuation" OR "Lg-wave attenuation" OR "crustal Lg")'
+    anchor_terms:
+      - "lg q"
+      - "lgq"
+      - "qlg"
+      - "lg-wave"
+      - "lg wave"
+      - "lg attenuation"
+      - "crustal lg"
+      - "q_lg"
+
+  slab_tear:
+    triggers:
+      - "slab tear"
+      - "slab tearing"
+      - "slab breakoff"
+      - "slab break-off"
+      - "slab window"
+      - "lithospheric tearing"
+      - "slab fragmentation"
+    expansion: '("slab tear" OR "slab tearing" OR "slab break-off" OR "slab breakoff" OR "slab window" OR "slab fragmentation" OR "lithospheric tearing" OR "segmented underthrusting")'
+    anchor_terms:
+      - "slab tear"
+      - "slab tearing"
+      - "slab break-off"
+      - "slab breakoff"
+      - "slab window"
+      - "slab fragmentation"
+      - "lithospheric tearing"
+      - "segmented underthrusting"
+      - "tearing"
+
+  geodynamics:
+    triggers:
+      - "geodynamic"
+      - "geodynamics"
+      - "mantle dynamics"
+      - "lithospheric dynamics"
+    expansion: '("geodynamic" OR "geodynamics" OR "mantle dynamics" OR "lithospheric dynamics" OR "thermo-mechanical" OR "continental collision" OR "subduction dynamics")'
+    anchor_terms:
+      - "geodynamic"
+      - "geodynamics"
+      - "mantle dynamics"
+      - "lithospheric dynamics"
+      - "thermo-mechanical"
+      - "continental collision"
+      - "subduction dynamics"
+
+  tibet:
+    triggers:
+      - "tibet"
+      - "tibetan"
+      - "himalaya"
+      - "himalayan"
+      - "lhasa"
+      - "qiangtang"
+    expansion: '("Tibet" OR "Tibetan Plateau" OR "Himalaya" OR "Indo-Asian" OR "Indo-Eurasian" OR "Lhasa terrane" OR "Qiangtang")'
+    anchor_terms:
+      - "tibet"
+      - "tibetan"
+      - "himalaya"
+      - "indo-asian"
+      - "indo-eurasian"
+      - "lhasa"
+      - "qiangtang"
+
+  anisotropy:
+    triggers:
+      - "anisotropy"
+      - "shear-wave splitting"
+      - "shear wave splitting"
+      - "sks splitting"
+      - "radial anisotropy"
+      - "azimuthal anisotropy"
+    expansion: '("seismic anisotropy" OR "shear-wave splitting" OR "SKS splitting" OR "radial anisotropy" OR "azimuthal anisotropy")'
+    anchor_terms:
+      - "anisotropy"
+      - "splitting"
+      - "sks"
+
+  receiver_function:
+    triggers:
+      - "receiver function"
+      - "receiver functions"
+      - "moho depth"
+      - "ps conversion"
+      - "sp conversion"
+    expansion: '("receiver function" OR "Ps conversion" OR "Sp conversion" OR "Moho depth")'
+    anchor_terms:
+      - "receiver function"
+      - "ps conversion"
+      - "sp conversion"
+      - "moho"
+
+  tomography:
+    triggers:
+      - "tomography"
+      - "seismic tomography"
+      - "ambient noise tomography"
+      - "surface-wave tomography"
+      - "traveltime tomography"
+    expansion: '("seismic tomography" OR "ambient noise tomography" OR "surface-wave tomography" OR "traveltime tomography")'
+    anchor_terms:
+      - "tomography"
+      - "ambient noise"
+      - "surface-wave"
+      - "traveltime"
+
+  coda_q:
+    triggers:
+      - "coda q"
+      - "coda attenuation"
+      - "seismic attenuation"
+      - "intrinsic attenuation"
+    expansion: '("coda Q" OR "Qc" OR "seismic attenuation" OR "intrinsic attenuation")'
+    anchor_terms:
+      - "coda q"
+      - "seismic attenuation"
+      - "intrinsic attenuation"
+      - "attenuation"
+
+conversational_stopwords:
+  - "paper"
+  - "papers"
+  - "new"
+  - "latest"
+  - "recent"
+  - "study"
+  - "studies"
+  - "evidence"
+  - "evidences"
+  - "looking"
+  - "for"
+  - "about"
+  - "in"
+  - "of"
+  - "it"
+  - "the"
+  - "and"
+  - "on"
+  - "to"
+  - "with"
+  - "from"
+  - "update"
+  - "updates"
+  - "research"
+  - "article"
+  - "articles"
+  - "now"
+  - "am"
+  - "i"
+  - "find"
+  - "me"
+  - "or"
+  - "an"
+  - "a"
+
+soft_modifiers:
+  - "evolution"
+  - "model"
+  - "modeling"
+  - "modelling"
+  - "numerical"
+  - "structure"
+  - "crustal"
+  - "mantle"
+  - "observation"
+  - "observations"
+  - "implications"
+  - "constraints"
+  - "insight"
+  - "insights"
