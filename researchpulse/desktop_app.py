@@ -488,7 +488,7 @@ class ThumbnailWorker(QThread):
         self.papers = papers
 
     def run(self) -> None:
-        for p in self.papers[:14]:
+        for p in self.papers:
             if self.isInterruptionRequested():
                 return
             cid = p.get("canonical_id") or ""
@@ -672,14 +672,6 @@ class AppearanceDialog(QDialog):
         self.scale_combo.currentIndexChanged.connect(self._emit_update)
         lay.addWidget(self.scale_combo)
 
-        lay.addWidget(QLabel("Journal Color Coding:"))
-        self.color_combo = QComboBox()
-        self.color_combo.addItem("Authentic Journal Signature Colors", "journal")
-        self.color_combo.addItem("Minimal Monochrome", "minimal")
-        self.color_combo.setCurrentIndex(1 if settings.get("color_style") == "minimal" else 0)
-        self.color_combo.currentIndexChanged.connect(self._emit_update)
-        lay.addWidget(self.color_combo)
-
         self.thumb_cb = QCheckBox("Show Graphical Abstracts & Journal Cover Visuals")
         self.thumb_cb.setChecked(bool(settings.get("show_thumbnails", True)))
         self.thumb_cb.toggled.connect(self._emit_update)
@@ -699,7 +691,7 @@ class AppearanceDialog(QDialog):
             "theme": theme_key,
             "card_format": self.format_combo.currentData(),
             "font_scale": int(self.scale_combo.currentData()),
-            "color_style": self.color_combo.currentData(),
+            "color_style": "minimal",
             "show_thumbnails": self.thumb_cb.isChecked(),
         }
         if is_dark:
@@ -1057,6 +1049,11 @@ class ManageDialog(QDialog):
         poll_row.addWidget(self.rss_spin)
         lay.addLayout(poll_row)
 
+        lay.addWidget(QLabel("OpenAlex API key (free at openalex.org/settings/api - needed once the shared daily budget is used):"))
+        self.oa_key_input = QLineEdit(str(s.get("openalex_api_key") or ""))
+        self.oa_key_input.setPlaceholderText("paste key here (optional)")
+        lay.addWidget(self.oa_key_input)
+
         self.notify_cb = QCheckBox("Enable desktop notifications for high-match new articles")
         self.notify_cb.setChecked(bool(s.get("desktop_notifications", True)))
         lay.addWidget(self.notify_cb)
@@ -1084,6 +1081,7 @@ class ManageDialog(QDialog):
             {
                 "preferred_browser": self.browser_combo.currentData(),
                 "rss_poll_minutes": self.rss_spin.value(),
+                "openalex_api_key": self.oa_key_input.text().strip(),
                 "desktop_notifications": self.notify_cb.isChecked(),
                 "minimize_to_tray": self.tray_cb.isChecked(),
             }
@@ -1492,9 +1490,9 @@ class ResearchPulseWindow(QMainWindow):
         self._resize_timer.start()
 
     def _check_responsive_grid(self) -> None:
-        now_wide = self.width() >= 760
-        if now_wide != self._wide_grid:
-            self._wide_grid = now_wide
+        cols = self._grid_columns()
+        if cols != getattr(self, "_cols", 0):
+            self._cols = cols
             self._render_current_sections()
 
     def _setup_timers(self) -> None:
@@ -1612,7 +1610,15 @@ class ResearchPulseWindow(QMainWindow):
         self.study_data = data
         eff_q = data.get("effective_query") or self.active_keyword
         items = data.get("items") or []
-        if data.get("was_corrected"):
+        if data.get("error"):
+            self.study_banner_lbl.setText(data["error"])
+            self._current_latest = []
+            self._latest_total = 0
+            self._render_current_sections()
+            return
+        if data.get("interpretation"):
+            self.study_banner_lbl.setText(f"Interpreted as: {data['interpretation']} · {len(items)} papers")
+        elif data.get("was_corrected"):
             self.study_banner_lbl.setText(
                 f'Showing results for "{eff_q}" (corrected from "{data.get("query")}") · {len(items)} papers'
             )
@@ -1768,9 +1774,9 @@ class ResearchPulseWindow(QMainWindow):
                 continue
             seen.add(cid)
             cp = cache_path_for_paper(cid)
-            if not cp.exists() and not cp.with_suffix(".miss").exists():
+            if not cp.exists():
                 need_fetch.append(p)
-            if len(need_fetch) >= 14:
+            if len(need_fetch) >= 40:
                 break
 
         if need_fetch:
@@ -1805,218 +1811,124 @@ class ResearchPulseWindow(QMainWindow):
         f.setBold(bold)
         return f
 
-    def _build_article_card(self, paper: dict[str, Any], variant: str) -> QFrame:
+    def _grid_columns(self) -> int:
+        w = self.width()
+        if self.card_format == "compact":
+            return 1
+        if self.card_format == "grid":
+            return 2 if w >= 760 else 1
+        return 3 if w >= 1000 else (2 if w >= 680 else 1)
+
+    def _card_image_size(self, cols: int) -> tuple[int, int]:
+        avail = (self.width() - 36 - 12 * (cols - 1)) // max(1, cols) - 28
+        height = 200 if self.card_format == "grid" else 150
+        return max(170, avail), height
+
+    def _build_article_card(self, paper: dict[str, Any], tw: int, th: int) -> QFrame:
         t = THEMES.get(self.theme, THEMES["paper"])
-        style = get_journal_style(
-            paper.get("journal") or "",
-            paper.get("issn") or "",
-            color_style=self.color_style,
-        )
+        style = get_journal_style(paper.get("journal") or "", paper.get("issn") or "", color_style="minimal")
+        compact = self.card_format == "compact"
 
         card = QFrame()
-        reasons = paper.get("match_reasons") or []
-        is_relevant = any(r.get("type") in ("plan", "researcher") for r in reasons)
-
-        border_rule = (
-            f"border-top: 3px solid {style.primary};"
-            if variant in ("hero", "feature", "grid")
-            else f"border-left: 4px solid {style.primary};"
-        )
+        card.setObjectName("PaperCard")
         card.setStyleSheet(
-            f"QFrame {{ background-color: {t['card']}; border: 1px solid {t['border']}; "
-            f"{border_rule} border-radius: 6px; }}"
+            f"QFrame#PaperCard {{ background-color: {t['card']}; border: 1px solid {t['border']}; "
+            f"border-radius: 4px; }} QLabel {{ border: none; background: transparent; }}"
         )
-
         outer = QVBoxLayout(card)
-        outer.setContentsMargins(13, 11, 13, 10)
-        outer.setSpacing(7)
-
-        # Header meta bar: Journal Nameplate + Date + Citations + subtle Relevance marker (NO personal goal text)
-        meta_row = QHBoxLayout()
-        meta_row.setSpacing(7)
-        j_badge = QLabel((paper.get("journal") or "Preprint").upper())
-        j_badge.setStyleSheet(
-            f"background-color: {style.primary}; color: {style.badge_fg}; "
-            f"font-size: {max(9, round(10 * self.font_scale / 100))}px; "
-            "font-weight: 700; padding: 2px 7px; border-radius: 3px; border: none;"
-        )
-        meta_row.addWidget(j_badge)
-
-        date_lbl = QLabel(_format_pub_date(paper.get("pub_date") or "").upper())
-        date_lbl.setObjectName("AuthorsText")
-        meta_row.addWidget(date_lbl)
-
-        cites = int(paper.get("cited_by_count") or 0)
-        if cites > 0:
-            c_lbl = QLabel(f"Cited {cites}")
-            c_lbl.setObjectName("CitePill")
-            meta_row.addWidget(c_lbl)
-
-        if is_relevant and not self.study_mode:
-            rel_lbl = QLabel("★ HIGH RELEVANCE")
-            rel_lbl.setObjectName("RelevanceTag")
-            meta_row.addWidget(rel_lbl)
-
-        meta_row.addStretch()
-        outer.addLayout(meta_row)
-
-        # Visual thumbnail setup
-        show_vis = self.show_thumbnails and self.card_format != "compact"
-        thumb_lbl: ClickableWidgetLabel | None = None
-        if show_vis:
-            if variant in ("feature", "grid"):
-                tw, th = 280, 128
-            elif variant == "hero":
-                tw, th = 224, 140
-            else:
-                tw, th = 160, 106
-
-            thumb_lbl = ClickableWidgetLabel()
-            thumb_lbl.setFixedSize(tw, th)
-            thumb_lbl.setAlignment(Qt.AlignCenter)
-            thumb_lbl.clicked.connect(lambda p=paper: self._open_paper_link(p))
-            cid = paper.get("canonical_id") or ""
-            cached = cache_path_for_paper(cid) if cid else None
-            if cached and cached.exists():
-                pm = QPixmap(str(cached))
-                if not pm.isNull():
-                    thumb_lbl.setPixmap(pm.scaled(tw, th, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                else:
-                    thumb_lbl.setPixmap(paint_journal_cover_pixmap(paper, style, tw, th, dark_mode=self._is_dark()))
-            else:
-                thumb_lbl.setPixmap(paint_journal_cover_pixmap(paper, style, tw, th, dark_mode=self._is_dark()))
-                if cid:
-                    self._thumb_labels[cid] = (thumb_lbl, tw, th)
-
-        # Body content (headline + key finding + authors)
-        text_col = QVBoxLayout()
-        text_col.setSpacing(5)
-
-        head_px = 16.5 if variant == "hero" else (14.0 if variant in ("feature", "grid") else 13.5)
-        headline = ClickableWidgetLabel(paper.get("title") or "Untitled")
-        headline.setWordWrap(True)
-        headline.setMinimumWidth(0)
-        headline.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
-        headline.setFont(self._card_font(head_px, serif=style.serif_headline, bold=True))
-        head_col = t["muted"] if paper.get("is_read") else t["text"]
-        headline.setStyleSheet(f"color: {head_col}; border: none; background: transparent;")
-        headline.clicked.connect(lambda p=paper: self._open_paper_link(p))
-        text_col.addWidget(headline)
+        outer.setContentsMargins(14, 14, 14, 10)
+        outer.setSpacing(8)
 
         finding = extract_key_finding(
-            paper.get("abstract") or "",
-            matched_terms=paper.get("matched_terms") or [],
-            max_chars=290 if variant == "hero" else (225 if variant in ("feature", "grid") else 205),
+            paper.get("abstract") or "", matched_terms=paper.get("matched_terms") or [], max_chars=260
         )
-        if paper.get("llm_note"):
-            finding = f"{paper['llm_note']}  {finding}".strip()
-        if finding:
-            finding_lbl = QLabel(finding)
-            finding_lbl.setObjectName("FindingText")
-            finding_lbl.setStyleSheet("border: none; background: transparent;")
-            finding_lbl.setWordWrap(True)
-            finding_lbl.setMinimumWidth(0)
-            finding_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
-            text_col.addWidget(finding_lbl)
 
+        # Image (graphical abstract / Figure 1 / cover tile) - clicking opens the paper
+        if self.show_thumbnails and not compact:
+            thumb = ClickableWidgetLabel()
+            thumb.setFixedHeight(th)
+            thumb.setMinimumWidth(0)
+            thumb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            thumb.setAlignment(Qt.AlignCenter)
+            thumb.clicked.connect(lambda p=paper: self._open_paper_link(p))
+            if finding:
+                thumb.setToolTip(finding)
+            cid = paper.get("canonical_id") or ""
+            cached = cache_path_for_paper(cid) if cid else None
+            pm = QPixmap(str(cached)) if cached and cached.exists() else QPixmap()
+            if not pm.isNull():
+                thumb.setPixmap(pm.scaled(tw, th, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            else:
+                thumb.setPixmap(paint_journal_cover_pixmap(paper, style, tw, th, dark_mode=self._is_dark()))
+                if cid:
+                    self._thumb_labels[cid] = (thumb, tw, th)
+            outer.addWidget(thumb)
+
+        # Bold underlined title - clicking the name opens the paper
+        title = ClickableWidgetLabel(paper.get("title") or "Untitled")
+        title.setWordWrap(True)
+        title.setMinimumWidth(0)
+        title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
+        f = self._card_font(14.5, serif=False, bold=True)
+        f.setUnderline(True)
+        title.setFont(f)
+        colour = t["muted"] if paper.get("is_read") else t["text"]
+        title.setStyleSheet(f"color: {colour};")
+        if finding:
+            title.setToolTip(finding)
+        title.clicked.connect(lambda p=paper: self._open_paper_link(p))
+        outer.addWidget(title)
+
+        # Authors
         authors = paper.get("authors") or []
         if authors:
-            auth_str = ", ".join(authors[:5]) + (" et al." if len(authors) > 5 else "")
-            auth_lbl = QLabel(auth_str)
-            auth_lbl.setObjectName("AuthorsText")
-            auth_lbl.setStyleSheet("border: none; background: transparent;")
-            auth_lbl.setWordWrap(True)
-            auth_lbl.setMinimumWidth(0)
-            auth_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
-            text_col.addWidget(auth_lbl)
+            auth = QLabel(", ".join(authors[:6]) + (" et al." if len(authors) > 6 else ""))
+            auth.setObjectName("AuthorsText")
+            auth.setWordWrap(True)
+            auth.setMinimumWidth(0)
+            auth.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
+            outer.addWidget(auth)
 
-        if thumb_lbl is not None and variant in ("feature", "grid"):
-            outer.addWidget(thumb_lbl, alignment=Qt.AlignCenter)
-            outer.addLayout(text_col)
-        elif thumb_lbl is not None:
-            split_row = QHBoxLayout()
-            split_row.setSpacing(12)
-            split_row.addLayout(text_col, 1)
-            split_row.addWidget(thumb_lbl, 0, Qt.AlignTop)
-            outer.addLayout(split_row)
-        else:
-            outer.addLayout(text_col)
-
-        # Hidden full abstract toggle
-        abs_box: QLabel | None = None
-        full_abs = (paper.get("abstract") or "").strip()
-        if full_abs:
-            abs_box = QLabel(full_abs)
-            abs_box.setObjectName("AbstractBox")
-            abs_box.setWordWrap(True)
-            abs_box.setMinimumWidth(0)
-            abs_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
-            abs_box.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            abs_box.hide()
-            outer.addWidget(abs_box)
-
-        # Editorial action row
-        act_row = QHBoxLayout()
-        act_row.setContentsMargins(0, 2, 0, 0)
-        act_row.setSpacing(6)
-
-        open_btn = QPushButton("Open ↗")
-        open_btn.setObjectName("LinkBtn")
-        open_btn.clicked.connect(lambda _, p=paper: self._open_paper_link(p))
-        act_row.addWidget(open_btn)
+        # Meta line: Journal | date | citations      Save
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(6)
+        bits = [(paper.get("journal") or "Preprint"), _format_pub_date(paper.get("pub_date") or "")]
+        cites = int(paper.get("cited_by_count") or 0)
+        if cites > 0:
+            bits.append(f"Cited {cites}")
+        meta = QLabel("  |  ".join(bits))
+        meta.setObjectName("CitePill")
+        meta.setWordWrap(True)
+        meta.setMinimumWidth(0)
+        meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
+        meta_row.addWidget(meta, 1)
 
         starred = bool(paper.get("is_starred"))
         star_btn = QPushButton("★ Saved" if starred else "☆ Save")
         star_btn.setObjectName("LinkBtnStarred" if starred else "LinkBtn")
         star_btn.clicked.connect(lambda _, p=paper: self._toggle_star(p))
-        act_row.addWidget(star_btn)
-
-        bib_btn = QPushButton("Copy BibTeX")
-        bib_btn.setObjectName("LinkBtn")
-        bib_btn.clicked.connect(lambda _, p=paper: self._copy_bibtex(p))
-        act_row.addWidget(bib_btn)
-
-        if abs_box is not None:
-            abs_btn = QPushButton("Full Abstract")
-            abs_btn.setObjectName("LinkBtn")
-            abs_btn.clicked.connect(lambda _, box=abs_box, btn=abs_btn: self._toggle_abstract(box, btn))
-            act_row.addWidget(abs_btn)
-
-        scholar_btn = QPushButton("Scholar ↗")
-        scholar_btn.setObjectName("LinkBtn")
-        scholar_btn.clicked.connect(lambda _, p=paper: self._open_scholar(p))
-        act_row.addWidget(scholar_btn)
-
-        act_row.addStretch()
-        if not self.study_mode:
-            dismiss_btn = QPushButton("Dismiss")
-            dismiss_btn.setObjectName("LinkBtn")
-            dismiss_btn.clicked.connect(lambda _, p=paper: self._dismiss_paper(p))
-            act_row.addWidget(dismiss_btn)
-
-        outer.addLayout(act_row)
+        meta_row.addWidget(star_btn, 0, Qt.AlignRight)
+        outer.addLayout(meta_row)
         return card
+
+    def _fill_grid(self, layout: QVBoxLayout, papers: list[dict[str, Any]]) -> None:
+        cols = self._grid_columns()
+        tw, th = self._card_image_size(cols)
+        wrap = QWidget()
+        grid = QGridLayout(wrap)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(12)
+        for idx, p in enumerate(papers):
+            r, c = divmod(idx, cols)
+            grid.addWidget(self._build_article_card(p, tw, th), r, c, Qt.AlignTop)
+        for c in range(cols):
+            grid.setColumnStretch(c, 1)
+        layout.addWidget(wrap)
 
     def _render_featured(self) -> None:
         self._clear_widget_layout(self.featured_lay)
-        if not self._current_featured:
-            return
-        self.featured_lay.addWidget(self._build_article_card(self._current_featured[0], variant="hero"))
-
-        secondary = self._current_featured[1:4]
-        if secondary:
-            grid_wrap = QWidget()
-            grid = QGridLayout(grid_wrap)
-            grid.setContentsMargins(0, 0, 0, 0)
-            grid.setSpacing(10)
-            if self._wide_grid:
-                for col, p in enumerate(secondary):
-                    grid.addWidget(self._build_article_card(p, variant="feature"), 0, col)
-                    grid.setColumnStretch(col, 1)
-            else:
-                for row, p in enumerate(secondary):
-                    grid.addWidget(self._build_article_card(p, variant="feature"), row, 0)
-            self.featured_lay.addWidget(grid_wrap)
+        if self._current_featured:
+            self._fill_grid(self.featured_lay, self._current_featured[:3])
 
     def _render_latest(self) -> None:
         self._clear_widget_layout(self.latest_lay)
@@ -2025,21 +1937,8 @@ class ResearchPulseWindow(QMainWindow):
             msg.setObjectName("AuthorsText")
             msg.setWordWrap(True)
             self.latest_lay.addWidget(msg)
-        elif self.card_format == "grid":
-            cols = 3 if self.width() >= 1060 else (2 if self.width() >= 680 else 1)
-            grid_wrap = QWidget()
-            grid = QGridLayout(grid_wrap)
-            grid.setContentsMargins(0, 0, 0, 0)
-            grid.setSpacing(10)
-            for idx, p in enumerate(self._current_latest):
-                r, c = divmod(idx, cols)
-                grid.addWidget(self._build_article_card(p, variant="grid"), r, c)
-            for c in range(cols):
-                grid.setColumnStretch(c, 1)
-            self.latest_lay.addWidget(grid_wrap)
         else:
-            for p in self._current_latest:
-                self.latest_lay.addWidget(self._build_article_card(p, variant="latest"))
+            self._fill_grid(self.latest_lay, self._current_latest)
 
         if self.study_mode:
             self.load_more_btn.hide()

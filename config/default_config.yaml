@@ -15,6 +15,7 @@ settings:
   desktop_notifications: true
   notify_min_score: 65
   orcid_id: ""
+  openalex_api_key: ""
   use_llm_triage: false
   llm_model: "google/gemini-2.5-flash"
 

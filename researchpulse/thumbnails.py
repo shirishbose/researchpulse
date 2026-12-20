@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -15,6 +18,7 @@ from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPi
 
 from .config_manager import DATA_DIR
 from .journal_styles import JournalStyle
+from .openalex import note_response, with_key
 
 THUMB_DIR = DATA_DIR / "thumbnails"
 BAD_IMAGE_RE = re.compile(
@@ -86,17 +90,122 @@ def cache_path_for_paper(canonical_id: str) -> Path:
 
 def _save_valid_image(raw_bytes: bytes, dest: Path) -> Path | None:
     img = QImage.fromData(raw_bytes)
-    if img.isNull() or img.width() < 120 or img.height() < 80:
+    if img.isNull() or img.width() < 160 or img.height() < 100:
         return None
-    scaled = img.scaled(380, 250, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    scaled = img.scaled(680, 420, Qt.KeepAspectRatio, Qt.SmoothTransformation)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if scaled.save(str(dest), "PNG"):
         return dest
     return None
 
 
+ELS_PII_RE = re.compile(r"pii/(S[0-9X]{16})", re.IGNORECASE)
+ELS_SUFFIXES = ("ga1", "gr1", "fx1", "gr2")
+MISS_TTL_SECONDS = 3 * 24 * 3600
+
+
+def _miss_is_fresh(miss_path: Path) -> bool:
+    try:
+        import time
+
+        return (time.time() - miss_path.stat().st_mtime) < MISS_TTL_SECONDS
+    except OSError:
+        return False
+
+
+def _elsevier_pii(client: httpx.Client, paper: dict[str, Any]) -> str:
+    """Find an Elsevier PII from the article URL, or via Crossref for 10.1016 DOIs."""
+    m = ELS_PII_RE.search(paper.get("url") or "")
+    if m:
+        return m.group(1).upper()
+    doi = (paper.get("doi") or "").strip()
+    if doi.startswith("10.1016/"):
+        try:
+            r = client.get(f"https://api.crossref.org/works/{doi}")
+            if r.status_code == 200:
+                for alt in (r.json().get("message") or {}).get("alternative-id") or []:
+                    if re.fullmatch(r"S[0-9X]{16}", str(alt), flags=re.IGNORECASE):
+                        return str(alt).upper()
+        except Exception:
+            pass
+    return ""
+
+
+def _oa_pdf_urls(client: httpx.Client, paper: dict[str, Any]) -> list[str]:
+    """Open-access PDF locations (publisher OA or preprints) for a DOI via OpenAlex."""
+    doi = (paper.get("doi") or "").strip()
+    if not doi:
+        return []
+    try:
+        r = client.get(with_key(f"https://api.openalex.org/works/https://doi.org/{doi}"))
+        note_response(r.status_code)
+        if r.status_code != 200:
+            return []
+        data = r.json()
+    except Exception:
+        return []
+    urls: list[str] = []
+    for loc in [data.get("best_oa_location")] + list(data.get("locations") or []):
+        pdf = (loc or {}).get("pdf_url") or ""
+        if pdf and pdf not in urls:
+            urls.append(pdf)
+    return urls[:3]
+
+
+def _figure_from_pdf(client: httpx.Client, pdf_url: str, dest: Path) -> Path | None:
+    """Download an open-access PDF and keep its largest embedded figure from the first pages."""
+    pdfimages = shutil.which("pdfimages")
+    if not pdfimages:
+        return None
+    try:
+        with client.stream("GET", pdf_url, timeout=14.0) as resp:
+            if resp.status_code != 200:
+                return None
+            buf = bytearray()
+            for chunk in resp.iter_bytes():
+                buf.extend(chunk)
+                if len(buf) > 18 * 1024 * 1024:
+                    return None
+        if bytes(buf[:4]) != b"%PDF":
+            return None
+    except Exception:
+        return None
+
+    with tempfile.TemporaryDirectory() as td:
+        pdf_path = Path(td) / "paper.pdf"
+        pdf_path.write_bytes(bytes(buf))
+        try:
+            subprocess.run(
+                [pdfimages, "-png", "-f", "1", "-l", "7", str(pdf_path), str(Path(td) / "img")],
+                check=False,
+                timeout=25,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            return None
+        best: tuple[int, bytes] | None = None
+        for img_path in Path(td).glob("img*.png"):
+            qimg = QImage(str(img_path))
+            if qimg.isNull() or qimg.width() < 320 or qimg.height() < 200:
+                continue
+            ratio = qimg.width() / max(1, qimg.height())
+            if ratio > 4.5 or ratio < 0.4:
+                continue
+            area = qimg.width() * qimg.height()
+            if best is None or area > best[0]:
+                best = (area, img_path.read_bytes())
+        if best:
+            return _save_valid_image(best[1], dest)
+    return None
+
+
 def fetch_and_cache_thumbnail(paper: dict[str, Any]) -> Path | None:
-    """Download and cache a paper's graphical abstract or Figure 1 (call off GUI thread)."""
+    """Find and cache a figure for a paper (call only from a background thread).
+
+    Order: known image URL -> Elsevier CDN -> SpringerNature CDN -> arXiv HTML -> og:image
+    -> figure from an open-access PDF.
+    """
     cid = paper.get("canonical_id") or ""
     if not cid:
         return None
@@ -104,56 +213,63 @@ def fetch_and_cache_thumbnail(paper: dict[str, Any]) -> Path | None:
     if dest.exists():
         return dest
     miss_path = dest.with_suffix(".miss")
-    if miss_path.exists():
+    if miss_path.exists() and _miss_is_fresh(miss_path):
         return None
 
-    candidates: list[str] = []
-    img_url = (paper.get("image_url") or "").strip()
-    if not img_url and paper.get("doi"):
-        img_url = build_deterministic_figure_url(paper["doi"], paper.get("url") or "")
-
-    if img_url:
-        candidates.append(img_url)
-        if img_url.endswith("_Fig1_HTML.png"):
-            candidates.append(img_url[:-4] + ".jpg")
-            candidates.append(img_url[:-4] + ".webp")
-
     headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) ResearchPulse/1.0"}
+    paper_url = (paper.get("url") or "").strip()
+    doi = (paper.get("doi") or "").strip()
+
+    def try_image_url(client: httpx.Client, url: str) -> Path | None:
+        try:
+            resp = client.get(url)
+            if resp.status_code == 200 and resp.content:
+                return _save_valid_image(resp.content, dest)
+        except Exception:
+            return None
+        return None
+
     try:
-        with httpx.Client(timeout=6.0, follow_redirects=True, headers=headers) as client:
-            for cand in candidates:
-                try:
-                    resp = client.get(cand)
-                    if resp.status_code == 200 and resp.content:
-                        saved = _save_valid_image(resp.content, dest)
+        with httpx.Client(timeout=7.0, follow_redirects=True, headers=headers) as client:
+            # 1. Image URL already known (RSS TOC image or SpringerNature figure)
+            known = (paper.get("image_url") or "").strip() or build_deterministic_figure_url(doi, paper_url)
+            if known:
+                variants = [known]
+                if known.endswith("_Fig1_HTML.png"):
+                    variants += [known[:-4] + ".jpg", known[:-4] + ".webp"]
+                for cand in variants:
+                    saved = try_image_url(client, cand)
+                    if saved:
+                        return saved
+
+            # 2. Elsevier / ScienceDirect graphical abstract or Figure 1
+            if "sciencedirect.com" in paper_url.lower() or doi.startswith("10.1016/"):
+                pii = _elsevier_pii(client, paper)
+                if pii:
+                    for suffix in ELS_SUFFIXES:
+                        saved = try_image_url(
+                            client, f"https://ars.els-cdn.com/content/image/1-s2.0-{pii}-{suffix}.jpg"
+                        )
                         if saved:
                             return saved
-                except Exception:
-                    continue
 
-            # Try arXiv HTML first figure
-            paper_url = (paper.get("url") or "").strip()
+            # 3. arXiv HTML first figure
             arxiv_m = ARXIV_ID_RE.search(paper_url)
             if arxiv_m:
                 aid = arxiv_m.group(1)
-                html_base = f"https://arxiv.org/html/{aid}/"
                 try:
                     ar = client.get(f"https://arxiv.org/html/{aid}")
                     if ar.status_code == 200:
-                        imgs = re.findall(r'<img[^>]+src=["\']([^"\']+)["\']', ar.text, flags=re.IGNORECASE)
-                        for src in imgs:
+                        for src in re.findall(r'<img[^>]+src=["\']([^"\']+)["\']', ar.text, flags=re.IGNORECASE):
                             if BAD_IMAGE_RE.search(src):
                                 continue
-                            full_src = urljoin(html_base, src)
-                            ir = client.get(full_src)
-                            if ir.status_code == 200:
-                                saved = _save_valid_image(ir.content, dest)
-                                if saved:
-                                    return saved
+                            saved = try_image_url(client, urljoin(f"https://arxiv.org/html/{aid}/", src))
+                            if saved:
+                                return saved
                 except Exception:
                     pass
 
-            # Try open-access og:image if not on paywalled publisher host
+            # 4. og:image on open publisher pages
             if paper_url.startswith(("http://", "https://")) and not any(
                 h in paper_url.lower() for h in PAYWALLED_HTML_HOSTS
             ):
@@ -165,23 +281,25 @@ def fetch_and_cache_thumbnail(paper: dict[str, Any]) -> Path | None:
                             r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\']([^"\']+)["\']',
                             snippet,
                             flags=re.IGNORECASE,
+                        ) or re.findall(
+                            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\']',
+                            snippet,
+                            flags=re.IGNORECASE,
                         )
-                        if not og_urls:
-                            og_urls = re.findall(
-                                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\']',
-                                snippet,
-                                flags=re.IGNORECASE,
-                            )
                         for og in og_urls:
                             if BAD_IMAGE_RE.search(og):
                                 continue
-                            ir = client.get(urljoin(paper_url, og))
-                            if ir.status_code == 200:
-                                saved = _save_valid_image(ir.content, dest)
-                                if saved:
-                                    return saved
+                            saved = try_image_url(client, urljoin(paper_url, og))
+                            if saved:
+                                return saved
                 except Exception:
                     pass
+
+            # 5. Figure from any open-access PDF (publisher OA or preprint copy)
+            for pdf_url in _oa_pdf_urls(client, paper):
+                saved = _figure_from_pdf(client, pdf_url, dest)
+                if saved:
+                    return saved
     except Exception:
         pass
 
@@ -237,9 +355,12 @@ def paint_journal_cover_pixmap(
 
     # Top journal masthead band
     band_h = 28.0
-    painter.fillRect(QRectF(0, 0, width, band_h), accent)
+    soft = QColor(accent)
+    soft.setAlpha(34)
+    painter.fillRect(QRectF(0, 0, width, band_h), soft)
+    painter.fillRect(QRectF(0, 0, width, 3), accent)
 
-    painter.setPen(QColor(style.badge_fg))
+    painter.setPen(accent)
     mono_font = QFont("Sans Serif", 9, QFont.Bold)
     painter.setFont(mono_font)
     painter.drawText(QRectF(10, 0, width - 60, band_h), Qt.AlignVCenter | Qt.AlignLeft, style.monogram)

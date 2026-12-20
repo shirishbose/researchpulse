@@ -17,6 +17,7 @@ from .config_manager import ConfigManager
 from .db import Database, canonicalize_doi, make_canonical_id
 from .llm_triage import triage_top_papers
 from .notifier import send_desktop_notification
+from .openalex import note_response, with_key
 from .query_engine import QueryEngine, sanitize_openalex_query
 from .thumbnails import build_deterministic_figure_url, extract_rss_image_url
 
@@ -253,9 +254,10 @@ class CollectorService:
         async with self._sem:
             try:
                 resp = await client.get(
-                    url,
+                    with_key(url),
                     headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
                 )
+                note_response(resp.status_code)
                 if resp.status_code == 200:
                     return resp.json()
             except Exception:

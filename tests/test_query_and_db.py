@@ -16,7 +16,7 @@ from researchpulse.config_manager import CONFIG_DIR, ConfigManager
 from researchpulse.db import Database, generate_bibtex, make_canonical_id
 from researchpulse.journal_styles import get_journal_style
 from researchpulse.query_engine import QueryEngine
-from researchpulse.study_search import normalize_study_query
+from researchpulse.study_search import normalize_study_query, parse_study_query
 from researchpulse.summary import extract_key_finding
 from researchpulse.thumbnails import build_deterministic_figure_url, paint_journal_cover_pixmap
 
@@ -211,6 +211,17 @@ class ResearchPulseCoreTests(unittest.TestCase):
         q3, c3 = normalize_study_query("slab tear Myanmar")
         self.assertFalse(c3)
         self.assertEqual(q3, "slab tear Myanmar")
+
+        p1 = parse_study_query("zhao 2013 Tibet Lg Q")
+        self.assertEqual(p1["authors"], ["Zhao"])
+        self.assertEqual(p1["year"], 2013)
+        self.assertEqual(p1["keywords"], "Tibet Lg Q")
+
+        p2 = parse_study_query("Zhao EPSL Lg Q tibet")
+        self.assertEqual(p2["authors"], ["Zhao"])
+        self.assertEqual(p2["journal_issn"], "0012-821X")
+        self.assertEqual(p2["journal_label"], "EPSL")
+        self.assertIn("Lg", p2["keywords"])
 
     def test_journal_styles_and_thumbnails(self) -> None:
         s_cee = get_journal_style("Communications Earth & Environment", "2662-4435")
