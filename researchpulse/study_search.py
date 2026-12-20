@@ -324,7 +324,8 @@ def parse_study_query(raw_query: str) -> dict[str, Any]:
             idx = 2
 
     if not authors:
-        while idx < len(remaining) and len(authors) < 2:
+        phase_terms = {"lg", "lgq", "qlg", "sn", "pn", "pg", "rg", "vs", "vp", "qc", "q0", "sks", "ps", "sp"}
+        if idx < len(remaining):
             tok = remaining[idx]
             core = re.sub(r"[^A-Za-z\-']", "", tok)
             min_len = 2 if has_cue else 3
@@ -332,12 +333,12 @@ def parse_study_query(raw_query: str) -> dict[str, Any]:
                 len(core) >= min_len
                 and core.lower() not in STUDY_VOCABULARY
                 and core.lower() not in PROPER_NOUNS
+                and core.lower() not in phase_terms
                 and (has_cue or core[0].isupper())
             )
-            if not is_name:
-                break
-            authors.append(core.capitalize() if core.islower() else core)
-            idx += 1
+            if is_name:
+                authors.append(core.capitalize() if core.islower() else core)
+                idx += 1
 
     # A lone capitalised word with no other cues is ambiguous -> require extra keywords
     if authors and not author_initial and not has_cue and len(remaining) - len(authors) < 2:
