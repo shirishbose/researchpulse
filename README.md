@@ -1,16 +1,20 @@
-# GeoPulse — Cross-Platform Earth & Solid-Earth Research Brief
+# ResearchPulse — Visual Scientific Literature Brief & Live Study Desk
 
-GeoPulse is a lightweight, native `PyQt5` desktop application for Ubuntu and Windows modeled on the editorial feature layout of *Communications Earth & Environment*. It launches directly from local SQLite cache in under a second, runs background journal/literature updates without freezing the desktop, and opens articles directly in your active browser (Brave, Chrome, Firefox, or Edge).
+**ResearchPulse** is a cross-platform native `PyQt5` desktop application for Ubuntu and Windows designed for staying current in any research field. It combines a visual magazine-style journal brief (with graphical abstracts, Figure 1 previews, and authentic journal-brand color coding), a private background relevance profile, and a live interactive **Study Search** desk with typo tolerance and direct browser handoff.
 
 ## Features
 
-- **Editorial *Communications Earth & Environment* Layout:**
-  - **My Research Goals Bar:** Clickable pills for active topic goals and followed researchers plus a 1-line `+ Add research goal ↵` box (e.g., `"Slab tear evidences in Tibet"`, `"Geodynamic evolution of Tibet"`, `"LgQ papers new"`).
-  - **Featured for Your Research:** Hero lead article + secondary feature cards with `JOURNAL · DATE · GOAL` kickers, serif headlines, and automatically extracted 1–2 sentence **Scientific Key Findings** ([`geopulse/summary.py`](geopulse/summary.py)) visible immediately without expanding abstracts.
-  - **Latest Journal Articles:** Clean stream across 18 top solid-Earth journals (*Communications Earth & Environment*, *Reviews of Geophysics*, *Nature Geoscience*, *JGR: Solid Earth*, *GRL*, *G3*, *Tectonics*, *GJI*, *EPSL*, *Tectonophysics*, *PEPI*, *Gondwana Research*, *arXiv physics.geo-ph*, *Geology*, *BSSA*, *SRL*, *Science China Earth Sciences*, *Earth-Science Reviews*) filterable by time window (`7d`, `30d`, `6m`, `All`), journal, or Saved ★ papers.
-- **Instant Opening & Direct Browser Handoff:** Zero local web server or embedded browser profile—clicking any headline or `Open ↗` shifts focus directly to your active OS browser (`Brave`, `Chrome`, etc. via [`geopulse/browser.py`](geopulse/browser.py)).
-- **Background Sync & System Tray:** Non-blocking `QThread` sync updates feeds periodically all day long, minimizes cleanly to the system tray (`--minimized` for login autostart), and sends optional desktop alerts for high-match papers.
-- **Plain-English Geophysics Query Expansion:** Automatically removes conversational filler (`"papers"`, `"new"`, `"evidences"`) and expands geophysics terms using [`config/domain_synonyms.yaml`](file:///home/shirish/geopulse/config/domain_synonyms.yaml).
+- **Visual Paper Cards & Journal Branding:**
+  - Displays graphical abstracts and Figure 1 previews (from SpringerNature CDN, RSS TOC images, arXiv HTML figures, and open-access `og:image`), seamlessly paired with rendered journal-branded visual cover tiles when closed-access publishers block figure previews.
+  - Authentic color-coded journal badges and styling across 18 preloaded solid-Earth journals (*Communications Earth & Environment*, *Reviews of Geophysics*, *Nature Geoscience*, *JGR: Solid Earth*, *GRL*, *G3*, *Tectonics*, *GJI*, *EPSL*, *Tectonophysics*, *PEPI*, *Gondwana Research*, *arXiv geo-ph*, *Geology*, *BSSA*, *SRL*, *Science China Earth Sciences*, *Earth-Science Reviews*) plus any journal added via OpenAlex across any academic discipline.
+- **Dedicated Live Study Search (`Study & Explore`):**
+  - Type any research topic in the front bar (e.g., `slab tear Myanmar`, `crustal thickening Arunachal`)—with fuzzy typo correction—to search OpenAlex & Crossref live by **Best Match**, **Newest**, or **Most Cited Classics**, pin frequent keywords to the front bar, or jump to **Google Scholar ↗**.
+- **Clean Front Screen & Private Back-Panel Profile:**
+  - Front screen shows only neutral quick keywords and live study controls. Personal research goals and followed researchers stay tucked away inside **⚙ Setup → Private Research Profile**, silently ranking your daily feed in the background.
+- **Customizable Appearance (`🎨 Appearance`):**
+  - Switch live between **5 Day/Night palettes** (`Editorial Paper`, `Crisp Studio White`, `Warm Sepia Study`, `Midnight Slate`, `OLED Obsidian`), **3 card layouts** (`Magazine Showcase`, `Visual Grid`, `Compact Headlines`), **4 text sizes** (`90%`–`125%`, or `Ctrl+=` / `Ctrl+-`), and **Journal Signature Colors** vs **Minimal Monochrome**.
+- **Multi-Discipline Field Scope & Direct Browser Focus:**
+  - Select your primary OpenAlex academic field (or `All Research Fields`) inside **⚙ Setup → Journals & Field**, and open articles directly in your active browser (Brave, Chrome, Firefox, or Edge via [`researchpulse/browser.py`](researchpulse/browser.py)).
 
 ---
 
@@ -19,12 +23,12 @@ GeoPulse is a lightweight, native `PyQt5` desktop application for Ubuntu and Win
 ### Ubuntu (22.04+ / GNOME)
 
 ```bash
-git clone https://github.com/shirishbose/geopulse.git
-cd geopulse
+git clone https://github.com/shirishbose/researchpulse.git
+cd researchpulse
 ./install_ubuntu.sh
 ```
 
-- Launch anytime from your Ubuntu application grid (**GeoPulse Research Brief**) or run `./run_ubuntu.sh`.
+- Launch from your Ubuntu application grid (**ResearchPulse**) or run `./run_ubuntu.sh`.
 - To start minimized in the system tray at login:
   ```bash
   ./install_ubuntu.sh --autostart
@@ -35,16 +39,7 @@ cd geopulse
 
 1. Ensure Python 3.10+ (`python`) is installed and on `PATH`.
 2. Double-click `install_windows.bat` (or run `install_windows.bat --autostart` to start minimized on login).
-3. Double-click **GeoPulse Research Brief** on your Desktop (or run `run_windows.bat`).
-
----
-
-## Customizing Goals, Journals & Browser Preferences
-
-- **In the App:** Use the inline `+ Add research goal ↵` input or click **⚙ Goals & Journals** to toggle/add goals, search OpenAlex for researchers (with affiliation disambiguation) or journals, and pick which browser opens links (`System Default`, `Brave`, `Chrome`, `Firefox`, `Edge`).
-- **Via YAML:**
-  - User config (auto-created on first run): `data/user_config.yaml` (seeded from `config/default_config.yaml`)
-  - Geophysics domain synonyms: `config/domain_synonyms.yaml`
+3. Double-click **ResearchPulse** on your Desktop (or run `run_windows.bat`).
 
 ---
 
@@ -52,10 +47,10 @@ cd geopulse
 
 ```bash
 # Headless one-shot sync
-.venv/bin/python -m geopulse.main --sync-once
+.venv/bin/python -m researchpulse.main --sync-once
 
 # Render desktop GUI smoke test and measure startup speed
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m geopulse.main --smoke-test
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m researchpulse.main --smoke-test
 
 # Run unit tests
 .venv/bin/python -m unittest discover -s tests -v

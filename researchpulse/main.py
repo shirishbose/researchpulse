@@ -1,4 +1,4 @@
-"""CLI entry point for GeoPulse native desktop app and headless sync."""
+"""CLI entry point for ResearchPulse native desktop app and headless sync."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def run_sync_once() -> int:
         res = asyncio.run(collector.sync_all(scope="all"))
         data = db.get_featured_and_latest(days=0, limit=5)
         print(
-            f"GeoPulse sync finished: fetched={res['fetched']} new={res['new']} "
+            f"ResearchPulse sync finished: fetched={res['fetched']} new={res['new']} "
             f"errors={len(res['errors'])}"
         )
         print(
@@ -37,7 +37,7 @@ def run_sync_once() -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GeoPulse Research Brief")
+    parser = argparse.ArgumentParser(description="ResearchPulse Scientific Literature Brief")
     parser.add_argument(
         "--sync-once",
         action="store_true",
@@ -51,7 +51,7 @@ def main() -> None:
     parser.add_argument(
         "--minimized",
         action="store_true",
-        help="Start GeoPulse minimized to the system tray",
+        help="Start ResearchPulse minimized to the system tray",
     )
     args = parser.parse_args()
 

@@ -1,6 +1,13 @@
 settings:
   preferred_browser: "system"
-  theme: "light"
+  theme: "paper"
+  last_day_theme: "paper"
+  last_night_theme: "slate"
+  card_format: "showcase"
+  font_scale: 100
+  color_style: "journal"
+  show_thumbnails: true
+  field_scope: "19"
   minimize_to_tray: true
   rss_poll_minutes: 90
   api_poll_minutes: 240
@@ -10,6 +17,13 @@ settings:
   orcid_id: ""
   use_llm_triage: false
   llm_model: "google/gemini-2.5-flash"
+
+quick_keywords:
+  - "Tibet"
+  - "LgQ"
+  - "Slab tear"
+  - "Geodynamics"
+  - "Anisotropy"
 
 plans:
   - id: "plan-slab-tear-tibet"
@@ -144,9 +158,9 @@ journals:
   - id: "gji"
     name: "Geophysical Journal International"
     short_name: "GJI"
-    rss_url: "https://academic.oup.com/rss/site_5295/3161.xml"
+    rss_url: ""
     issn: "0956-540X"
-    openalex_source_id: ""
+    openalex_source_id: "S108821158"
     tier: 1
     enabled: true
 

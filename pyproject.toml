@@ -3,9 +3,9 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "geopulse"
-version = "0.2.0"
-description = "Cross-platform Earth & solid-Earth geophysics research brief"
+name = "researchpulse"
+version = "1.0.0"
+description = "Cross-platform visual scientific literature & study research brief"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -16,4 +16,4 @@ dependencies = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["geopulse*"]
+include = ["researchpulse*"]

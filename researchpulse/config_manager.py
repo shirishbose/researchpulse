@@ -1,4 +1,4 @@
-"""Configuration and domain synonym management for GeoPulse."""
+"""Configuration, academic field scopes, and domain synonym management for ResearchPulse."""
 
 from __future__ import annotations
 
@@ -17,6 +17,18 @@ DATA_DIR = REPO_ROOT / "data"
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "default_config.yaml"
 USER_CONFIG_PATH = DATA_DIR / "user_config.yaml"
 SYNONYMS_PATH = CONFIG_DIR / "domain_synonyms.yaml"
+
+FIELD_SCOPES: list[tuple[str, str]] = [
+    ("all", "All Research Fields"),
+    ("19", "Earth & Planetary Sciences"),
+    ("31", "Physics & Astronomy"),
+    ("17", "Computer Science"),
+    ("23", "Environmental Science"),
+    ("22", "Engineering"),
+    ("16", "Chemistry"),
+    ("13", "Biochemistry & Molecular Biology"),
+    ("27", "Medicine"),
+]
 
 
 def slugify_id(prefix: str, text: str) -> str:
@@ -49,7 +61,7 @@ class ConfigManager:
                 shutil.copy2(self.default_config_path, self.user_config_path)
 
     def load_config(self) -> dict[str, Any]:
-        """Load the current user configuration merged with defaults."""
+        """Load and migrate user configuration merged with defaults."""
         with self._lock:
             self.ensure_initialized()
             with self.user_config_path.open("r", encoding="utf-8") as fh:
@@ -57,27 +69,50 @@ class ConfigManager:
             with self.default_config_path.open("r", encoding="utf-8") as fh:
                 default_cfg = yaml.safe_load(fh) or {}
 
+            migrated = False
             merged_settings = copy.deepcopy(default_cfg.get("settings", {}))
             merged_settings.update(user_cfg.get("settings") or {})
 
-            # Merge any newly added default journals (by id) into existing user config
+            # Migrate v0.2 light/dark theme tokens to v1.0 named palettes
+            if merged_settings.get("theme") == "light":
+                merged_settings["theme"] = "paper"
+                migrated = True
+            elif merged_settings.get("theme") == "dark":
+                merged_settings["theme"] = "slate"
+                migrated = True
+
+            # Preserve or seed quick_keywords
+            if "quick_keywords" in user_cfg and isinstance(user_cfg["quick_keywords"], list):
+                quick_keywords = [str(k).strip() for k in user_cfg["quick_keywords"] if str(k).strip()]
+            else:
+                quick_keywords = list(default_cfg.get("quick_keywords") or [])
+                migrated = True
+
+            # Merge any newly added default journals and repair broken legacy GJI RSS URL
             user_journals = list(user_cfg.get("journals") or [])
+            for j in user_journals:
+                if j.get("id") == "gji" and "site_5295/3161.xml" in (j.get("rss_url") or ""):
+                    j["rss_url"] = ""
+                    j["issn"] = "0956-540X"
+                    j["openalex_source_id"] = "S108821158"
+                    migrated = True
+
             existing_j_ids = {j.get("id") for j in user_journals if j.get("id")}
-            added_defaults = False
             prepend_journals: list[dict[str, Any]] = []
             for dj in default_cfg.get("journals") or []:
                 if dj.get("id") and dj["id"] not in existing_j_ids:
                     prepend_journals.append(copy.deepcopy(dj))
-                    added_defaults = True
+                    migrated = True
             merged_journals = prepend_journals + user_journals
 
             result = {
                 "settings": merged_settings,
+                "quick_keywords": quick_keywords,
                 "plans": list(user_cfg.get("plans") or []),
                 "researchers": list(user_cfg.get("researchers") or []),
                 "journals": merged_journals,
             }
-            if added_defaults:
+            if migrated:
                 self.save_config(result)
             return result
 
@@ -105,6 +140,21 @@ class ConfigManager:
                 if value is not None:
                     cfg["settings"][key] = value
             return self.save_config(cfg)["settings"]
+
+    def set_quick_keywords(self, keywords: list[str]) -> list[str]:
+        """Persist deduplicated front-bar quick keywords."""
+        with self._lock:
+            cfg = self.load_config()
+            cleaned: list[str] = []
+            seen: set[str] = set()
+            for kw in keywords:
+                val = str(kw).strip()
+                if val and val.lower() not in seen:
+                    seen.add(val.lower())
+                    cleaned.append(val)
+            cfg["quick_keywords"] = cleaned
+            self.save_config(cfg)
+            return cleaned
 
     def _unique_id(self, existing: list[dict[str, Any]], prefix: str, title: str) -> str:
         base = slugify_id(prefix, title)

@@ -7,7 +7,7 @@ cd /d "%REPO_DIR%"
 set "PYTHONPATH=%REPO_DIR%;%PYTHONPATH%"
 
 if exist "%REPO_DIR%\.venv\Scripts\pythonw.exe" (
-    start "" "%REPO_DIR%\.venv\Scripts\pythonw.exe" -m geopulse.main %*
+    start "" "%REPO_DIR%\.venv\Scripts\pythonw.exe" -m researchpulse.main %*
 ) else (
-    "%REPO_DIR%\.venv\Scripts\python.exe" -m geopulse.main %*
+    "%REPO_DIR%\.venv\Scripts\python.exe" -m researchpulse.main %*
 )

@@ -5,11 +5,12 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+*.egg-info/
 
 # Local runtime state & credentials
 .env
 data/*.db
 data/*.db-*
 data/user_config.yaml
-data/widget-profile/
+data/thumbnails/
 data/*.log

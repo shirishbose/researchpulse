@@ -1,4 +1,4 @@
-"""Cross-platform OS desktop notification helper for GeoPulse."""
+"""Cross-platform OS desktop notification helper for ResearchPulse."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 
 from .config_manager import REPO_ROOT
 
-ICON_PATH = REPO_ROOT / "scripts" / "geopulse.svg"
+ICON_PATH = REPO_ROOT / "scripts" / "researchpulse.svg"
 
 
 def send_desktop_notification(papers: list[dict[str, Any]]) -> bool:
@@ -21,22 +21,22 @@ def send_desktop_notification(papers: list[dict[str, Any]]) -> bool:
     count = len(papers)
     top = papers[0]
     headline = (
-        f"GeoPulse: {count} New High-Match Paper{'s' if count > 1 else ''}"
+        f"ResearchPulse: {count} New High-Match Paper{'s' if count > 1 else ''}"
     )
     top_title = (top.get("title") or "New paper").strip()
     if len(top_title) > 95:
         top_title = top_title[:92] + "..."
-    journal = top.get("journal") or "Geophysics"
+    journal = top.get("journal") or "Science"
     body = f"[{int(top.get('score', 0))}] {top_title} ({journal})"
     if count > 1:
-        body += f"\n+ {count - 1} more in your GeoPulse dashboard"
+        body += f"\n+ {count - 1} more in your ResearchPulse feed"
 
     try:
         if sys.platform.startswith("linux"):
             notify_bin = shutil.which("notify-send")
             if not notify_bin:
                 return False
-            cmd = [notify_bin, "-a", "GeoPulse"]
+            cmd = [notify_bin, "-a", "ResearchPulse"]
             if ICON_PATH.exists():
                 cmd.extend(["-i", str(ICON_PATH)])
             cmd.extend([headline, body])

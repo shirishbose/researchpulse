@@ -1,4 +1,4 @@
-"""Native PyQt5 desktop application modeled on Communications Earth & Environment."""
+"""Native PyQt5 desktop application for ResearchPulse."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_plus
 
 from PyQt5.QtCore import QPoint, QRect, QSize, Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont, QIcon, QKeySequence
+from PyQt5.QtGui import QFont, QIcon, QKeySequence, QPixmap
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -39,363 +40,253 @@ from PyQt5.QtWidgets import (
 
 from .browser import open_url
 from .collectors import CollectorService
-from .config_manager import REPO_ROOT, ConfigManager
+from .config_manager import FIELD_SCOPES, REPO_ROOT, ConfigManager
 from .db import Database, generate_bibtex
+from .journal_styles import get_journal_style
 from .query_engine import QueryEngine
+from .study_search import run_live_study_search
 from .summary import extract_key_finding
+from .thumbnails import cache_path_for_paper, fetch_and_cache_thumbnail, paint_journal_cover_pixmap
 
-ICON_PATH = REPO_ROOT / "scripts" / "geopulse.svg"
+ICON_PATH = REPO_ROOT / "scripts" / "researchpulse.svg"
 
-LIGHT_QSS = """
-QMainWindow, QDialog, QWidget#CentralRoot, QWidget#ScrollContent {
-    background-color: #FAF9F6;
-    color: #1E293B;
-    font-family: "Inter", "Segoe UI", "Ubuntu", sans-serif;
+THEMES: dict[str, dict[str, Any]] = {
+    "paper": {
+        "label": "Editorial Paper (Day)",
+        "dark": False,
+        "bg": "#FAF9F6",
+        "card": "#FFFFFF",
+        "subbar": "#F3F1EC",
+        "border": "#E2E8F0",
+        "text": "#0F172A",
+        "body": "#334155",
+        "muted": "#64748B",
+        "accent": "#991B1B",
+        "btn_bg": "#F8FAFC",
+    },
+    "white": {
+        "label": "Crisp Studio White (Day)",
+        "dark": False,
+        "bg": "#FFFFFF",
+        "card": "#FFFFFF",
+        "subbar": "#F8FAFC",
+        "border": "#CBD5E1",
+        "text": "#0F172A",
+        "body": "#334155",
+        "muted": "#64748B",
+        "accent": "#0F766E",
+        "btn_bg": "#F1F5F9",
+    },
+    "sepia": {
+        "label": "Warm Sepia Study (Day)",
+        "dark": False,
+        "bg": "#F4ECD8",
+        "card": "#FBF7EC",
+        "subbar": "#EDE2C9",
+        "border": "#D6C9A9",
+        "text": "#2C2218",
+        "body": "#433424",
+        "muted": "#705D47",
+        "accent": "#8C3B1A",
+        "btn_bg": "#F2E7CF",
+    },
+    "slate": {
+        "label": "Midnight Slate (Night)",
+        "dark": True,
+        "bg": "#0F172A",
+        "card": "#1E293B",
+        "subbar": "#131C2E",
+        "border": "#334155",
+        "text": "#F8FAFC",
+        "body": "#CBD5E1",
+        "muted": "#94A3B8",
+        "accent": "#38BDF8",
+        "btn_bg": "#0F172A",
+    },
+    "obsidian": {
+        "label": "OLED Obsidian (Night)",
+        "dark": True,
+        "bg": "#05070B",
+        "card": "#111622",
+        "subbar": "#0B0E16",
+        "border": "#263044",
+        "text": "#F8FAFC",
+        "body": "#CBD5E1",
+        "muted": "#94A3B8",
+        "accent": "#F59E0B",
+        "btn_bg": "#111622",
+    },
 }
-QScrollArea {
-    border: none;
-    background-color: #FAF9F6;
-}
-QFrame#Masthead {
-    background-color: #FFFFFF;
-    border-bottom: 1px solid #E2E8F0;
-}
-QFrame#GoalsBar {
-    background-color: #F4F2ED;
-    border-bottom: 1px solid #E2E8F0;
-}
-QLabel#BrandTitle {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 19px;
-    font-weight: bold;
-    color: #0F172A;
-}
-QLabel#BrandSub {
-    font-size: 11.5px;
-    color: #64748B;
-}
-QLabel#SectionHeading {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 16px;
-    font-weight: bold;
-    color: #0F172A;
-}
-QFrame#EditorialRule {
-    background-color: #CBD5E1;
-    max-height: 1px;
-    min-height: 1px;
-}
-QFrame#HeroCard {
-    background-color: #FFFFFF;
-    border: 1px solid #E2E8F0;
-    border-top: 3px solid #991B1B;
-    border-radius: 5px;
-}
-QFrame#FeatureCard {
-    background-color: #FFFFFF;
-    border: 1px solid #E2E8F0;
-    border-top: 2px solid #0F766E;
-    border-radius: 5px;
-}
-QFrame#LatestCard {
-    background-color: #FFFFFF;
-    border: 1px solid #E2E8F0;
-    border-radius: 5px;
-}
-QFrame#LatestCardGoal {
-    background-color: #FFFFFF;
-    border: 1px solid #E2E8F0;
-    border-left: 3px solid #0F766E;
-    border-radius: 5px;
-}
-QLabel#KickerLabel {
-    font-size: 10.5px;
-    font-weight: 700;
-    color: #991B1B;
-    letter-spacing: 0.4px;
-}
-QLabel#KickerLabelTeal {
-    font-size: 10.5px;
-    font-weight: 700;
-    color: #0F766E;
-    letter-spacing: 0.4px;
-}
-QLabel#HeroHeadline {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 16px;
-    font-weight: bold;
-    color: #0F172A;
-}
-QLabel#CardHeadline {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 13.5px;
-    font-weight: bold;
-    color: #0F172A;
-}
-QLabel#CardHeadlineRead {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 13.5px;
-    font-weight: bold;
-    color: #64748B;
-}
-QLabel#FindingText {
-    font-size: 12.5px;
-    color: #334155;
-    line-height: 1.45;
-}
-QLabel#AuthorsText {
-    font-size: 11.5px;
-    color: #64748B;
-}
-QLabel#AbstractBox {
-    font-size: 12px;
-    color: #334155;
-    background-color: #F8FAFC;
-    border: 1px solid #E2E8F0;
-    border-radius: 4px;
-    padding: 8px;
-}
-QPushButton#GoalChip {
-    background-color: #FFFFFF;
-    color: #334155;
-    border: 1px solid #CBD5E1;
-    border-radius: 13px;
-    padding: 3px 10px;
-    font-size: 11.5px;
-}
-QPushButton#GoalChip:hover {
-    border-color: #0F766E;
-    color: #0F766E;
-}
-QPushButton#GoalChip:checked {
-    background-color: #0F766E;
-    color: #FFFFFF;
-    border-color: #0F766E;
-    font-weight: 600;
-}
-QPushButton#ToolBtn {
-    background-color: #F8FAFC;
-    color: #1E293B;
-    border: 1px solid #CBD5E1;
-    border-radius: 5px;
-    padding: 4px 10px;
-    font-size: 12px;
-}
-QPushButton#ToolBtn:hover {
-    border-color: #991B1B;
-    color: #991B1B;
-}
-QPushButton#ToolBtn:checked {
-    background-color: #FEF3C7;
-    border-color: #D97706;
-    color: #92400E;
-}
-QPushButton#LinkBtn {
-    background: transparent;
-    border: none;
-    color: #64748B;
-    font-size: 11px;
-    padding: 2px 5px;
-}
-QPushButton#LinkBtn:hover {
-    color: #991B1B;
-    text-decoration: underline;
-}
-QPushButton#LinkBtnStarred {
-    background: transparent;
-    border: none;
-    color: #B45309;
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 5px;
-}
-QLineEdit, QComboBox, QSpinBox {
-    background-color: #FFFFFF;
-    color: #0F172A;
-    border: 1px solid #CBD5E1;
-    border-radius: 5px;
-    padding: 4px 8px;
-    font-size: 12px;
-}
-QLineEdit:focus, QComboBox:focus {
-    border-color: #0F766E;
-}
-"""
 
-DARK_QSS = """
-QMainWindow, QDialog, QWidget#CentralRoot, QWidget#ScrollContent {
-    background-color: #0F172A;
-    color: #E2E8F0;
-    font-family: "Inter", "Segoe UI", "Ubuntu", sans-serif;
-}
-QScrollArea {
-    border: none;
-    background-color: #0F172A;
-}
-QFrame#Masthead {
-    background-color: #1E293B;
-    border-bottom: 1px solid #334155;
-}
-QFrame#GoalsBar {
-    background-color: #131C2E;
-    border-bottom: 1px solid #334155;
-}
-QLabel#BrandTitle {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 19px;
-    font-weight: bold;
-    color: #F8FAFC;
-}
-QLabel#BrandSub {
-    font-size: 11.5px;
-    color: #94A3B8;
-}
-QLabel#SectionHeading {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 16px;
-    font-weight: bold;
-    color: #F8FAFC;
-}
-QFrame#EditorialRule {
-    background-color: #334155;
-    max-height: 1px;
-    min-height: 1px;
-}
-QFrame#HeroCard {
-    background-color: #1E293B;
-    border: 1px solid #334155;
-    border-top: 3px solid #F87171;
-    border-radius: 5px;
-}
-QFrame#FeatureCard {
-    background-color: #1E293B;
-    border: 1px solid #334155;
-    border-top: 2px solid #2DD4BF;
-    border-radius: 5px;
-}
-QFrame#LatestCard {
-    background-color: #1E293B;
-    border: 1px solid #334155;
-    border-radius: 5px;
-}
-QFrame#LatestCardGoal {
-    background-color: #1E293B;
-    border: 1px solid #334155;
-    border-left: 3px solid #2DD4BF;
-    border-radius: 5px;
-}
-QLabel#KickerLabel {
-    font-size: 10.5px;
-    font-weight: 700;
-    color: #FCA5A5;
-    letter-spacing: 0.4px;
-}
-QLabel#KickerLabelTeal {
-    font-size: 10.5px;
-    font-weight: 700;
-    color: #5EEAD4;
-    letter-spacing: 0.4px;
-}
-QLabel#HeroHeadline {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 16px;
-    font-weight: bold;
-    color: #F8FAFC;
-}
-QLabel#CardHeadline {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 13.5px;
-    font-weight: bold;
-    color: #F8FAFC;
-}
-QLabel#CardHeadlineRead {
-    font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
-    font-size: 13.5px;
-    font-weight: bold;
-    color: #94A3B8;
-}
-QLabel#FindingText {
-    font-size: 12.5px;
-    color: #CBD5E1;
-}
-QLabel#AuthorsText {
-    font-size: 11.5px;
-    color: #94A3B8;
-}
-QLabel#AbstractBox {
-    font-size: 12px;
-    color: #CBD5E1;
-    background-color: #0F172A;
-    border: 1px solid #334155;
-    border-radius: 4px;
-    padding: 8px;
-}
-QPushButton#GoalChip {
-    background-color: #1E293B;
-    color: #CBD5E1;
-    border: 1px solid #475569;
-    border-radius: 13px;
-    padding: 3px 10px;
-    font-size: 11.5px;
-}
-QPushButton#GoalChip:hover {
-    border-color: #2DD4BF;
-    color: #2DD4BF;
-}
-QPushButton#GoalChip:checked {
-    background-color: #0D9488;
-    color: #FFFFFF;
-    border-color: #0D9488;
-    font-weight: 600;
-}
-QPushButton#ToolBtn {
-    background-color: #0F172A;
-    color: #E2E8F0;
-    border: 1px solid #475569;
-    border-radius: 5px;
-    padding: 4px 10px;
-    font-size: 12px;
-}
-QPushButton#ToolBtn:hover {
-    border-color: #38BDF8;
-    color: #38BDF8;
-}
-QPushButton#ToolBtn:checked {
-    background-color: #78350F;
-    border-color: #F59E0B;
-    color: #FDE68A;
-}
-QPushButton#LinkBtn {
-    background: transparent;
-    border: none;
-    color: #94A3B8;
-    font-size: 11px;
-    padding: 2px 5px;
-}
-QPushButton#LinkBtn:hover {
-    color: #38BDF8;
-    text-decoration: underline;
-}
-QPushButton#LinkBtnStarred {
-    background: transparent;
-    border: none;
-    color: #FBBF24;
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 5px;
-}
-QLineEdit, QComboBox, QSpinBox {
-    background-color: #0F172A;
-    color: #F8FAFC;
-    border: 1px solid #475569;
-    border-radius: 5px;
-    padding: 4px 8px;
-    font-size: 12px;
-}
-QLineEdit:focus, QComboBox:focus {
-    border-color: #38BDF8;
-}
-"""
+FONT_SCALE_OPTIONS: list[tuple[str, int]] = [
+    ("Small (90%)", 90),
+    ("Normal (100%)", 100),
+    ("Large (112%)", 112),
+    ("Extra Large (125%)", 125),
+]
+
+FORMAT_OPTIONS: list[tuple[str, str]] = [
+    ("Magazine Showcase (Visual Hero + Cards)", "showcase"),
+    ("Visual Grid (Uniform Multi-Column Cards)", "grid"),
+    ("Compact Headlines (Dense Text List)", "compact"),
+]
+
+
+def build_stylesheet(theme_key: str, font_scale: int) -> str:
+    """Generate dynamic QSS stylesheet for the chosen Day/Night palette and font scale."""
+    t = THEMES.get(theme_key, THEMES["paper"])
+    s = max(0.85, min(1.35, font_scale / 100.0))
+
+    def px(base: float) -> int:
+        return max(9, round(base * s))
+
+    return f"""
+    QMainWindow, QDialog, QWidget#CentralRoot, QWidget#ScrollContent {{
+        background-color: {t['bg']};
+        color: {t['text']};
+        font-family: "Inter", "Segoe UI", "Ubuntu", sans-serif;
+        font-size: {px(12)}px;
+    }}
+    QScrollArea {{
+        border: none;
+        background-color: {t['bg']};
+    }}
+    QFrame#Masthead {{
+        background-color: {t['card']};
+        border-bottom: 1px solid {t['border']};
+    }}
+    QFrame#KeywordBar {{
+        background-color: {t['subbar']};
+        border-bottom: 1px solid {t['border']};
+    }}
+    QFrame#StudyBanner {{
+        background-color: {t['subbar']};
+        border: 1px solid {t['accent']};
+        border-radius: 6px;
+    }}
+    QLabel#BrandTitle {{
+        font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
+        font-size: {px(19)}px;
+        font-weight: bold;
+        color: {t['text']};
+    }}
+    QLabel#BrandSub {{
+        font-size: {px(11)}px;
+        color: {t['muted']};
+    }}
+    QLabel#SectionHeading {{
+        font-family: "Georgia", "Liberation Serif", "Noto Serif", serif;
+        font-size: {px(16)}px;
+        font-weight: bold;
+        color: {t['text']};
+    }}
+    QFrame#EditorialRule {{
+        background-color: {t['border']};
+        max-height: 1px;
+        min-height: 1px;
+    }}
+    QLabel#FindingText {{
+        font-size: {px(12)}px;
+        color: {t['body']};
+    }}
+    QLabel#AuthorsText {{
+        font-size: {px(11)}px;
+        color: {t['muted']};
+    }}
+    QLabel#CitePill {{
+        font-size: {px(10)}px;
+        font-weight: 600;
+        color: {t['muted']};
+    }}
+    QLabel#RelevanceTag {{
+        font-size: {px(10)}px;
+        font-weight: 700;
+        color: {t['accent']};
+    }}
+    QLabel#AbstractBox {{
+        font-size: {px(11.5)}px;
+        color: {t['body']};
+        background-color: {t['subbar']};
+        border: 1px solid {t['border']};
+        border-radius: 4px;
+        padding: 8px;
+    }}
+    QPushButton#KeywordChip {{
+        background-color: {t['card']};
+        color: {t['body']};
+        border: 1px solid {t['border']};
+        border-radius: 13px;
+        padding: 3px 11px;
+        font-size: {px(11)}px;
+    }}
+    QPushButton#KeywordChip:hover {{
+        border-color: {t['accent']};
+        color: {t['accent']};
+    }}
+    QPushButton#KeywordChip:checked {{
+        background-color: {t['accent']};
+        color: #FFFFFF;
+        border-color: {t['accent']};
+        font-weight: 600;
+    }}
+    QPushButton#ToolBtn {{
+        background-color: {t['btn_bg']};
+        color: {t['text']};
+        border: 1px solid {t['border']};
+        border-radius: 5px;
+        padding: 4px 10px;
+        font-size: {px(11.5)}px;
+    }}
+    QPushButton#ToolBtn:hover {{
+        border-color: {t['accent']};
+        color: {t['accent']};
+    }}
+    QPushButton#ToolBtn:checked {{
+        background-color: {t['accent']};
+        border-color: {t['accent']};
+        color: #FFFFFF;
+        font-weight: 600;
+    }}
+    QPushButton#PrimaryBtn {{
+        background-color: {t['accent']};
+        color: #FFFFFF;
+        border: none;
+        border-radius: 5px;
+        padding: 5px 12px;
+        font-size: {px(11.5)}px;
+        font-weight: 600;
+    }}
+    QPushButton#LinkBtn {{
+        background: transparent;
+        border: none;
+        color: {t['muted']};
+        font-size: {px(10.5)}px;
+        padding: 2px 5px;
+    }}
+    QPushButton#LinkBtn:hover {{
+        color: {t['accent']};
+        text-decoration: underline;
+    }}
+    QPushButton#LinkBtnStarred {{
+        background: transparent;
+        border: none;
+        color: #D97706;
+        font-size: {px(10.5)}px;
+        font-weight: 700;
+        padding: 2px 5px;
+    }}
+    QLineEdit, QComboBox, QSpinBox {{
+        background-color: {t['card']};
+        color: {t['text']};
+        border: 1px solid {t['border']};
+        border-radius: 5px;
+        padding: 4px 8px;
+        font-size: {px(11.5)}px;
+    }}
+    QLineEdit:focus, QComboBox:focus {{
+        border-color: {t['accent']};
+    }}
+    """
 
 
 def _format_pub_date(iso_date: str) -> str:
@@ -433,7 +324,7 @@ def _format_relative_sync(iso_ts: str | None) -> str:
 
 
 class FlowLayout(QLayout):
-    """Responsive wrapping layout for Research Goal chips."""
+    """Responsive wrapping layout for keyword pills."""
 
     def __init__(self, parent: QWidget | None = None, margin: int = 0, spacing: int = 6) -> None:
         super().__init__(parent)
@@ -504,29 +395,27 @@ class FlowLayout(QLayout):
         return y + line_height - rect.y() + m.bottom()
 
 
-class HeadlineLabel(QLabel):
-    """Word-wrapped clickable article headline that opens in Brave/Chrome on click."""
+class ClickableWidgetLabel(QLabel):
+    """Word-wrapped clickable headline or visual thumbnail opening the paper in browser."""
 
     clicked = pyqtSignal()
 
-    def __init__(self, text: str, object_name: str = "CardHeadline", parent: QWidget | None = None) -> None:
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
-        self.setObjectName(object_name)
-        self.setWordWrap(True)
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
         self.setCursor(Qt.PointingHandCursor)
 
     def enterEvent(self, event: Any) -> None:
-        f = self.font()
-        f.setUnderline(True)
-        self.setFont(f)
+        if self.text():
+            f = self.font()
+            f.setUnderline(True)
+            self.setFont(f)
         super().enterEvent(event)
 
     def leaveEvent(self, event: Any) -> None:
-        f = self.font()
-        f.setUnderline(False)
-        self.setFont(f)
+        if self.text():
+            f = self.font()
+            f.setUnderline(False)
+            self.setFont(f)
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event: Any) -> None:
@@ -536,7 +425,7 @@ class HeadlineLabel(QLabel):
 
 
 class SyncWorker(QThread):
-    """Non-blocking background worker for multi-source RSS/OpenAlex/Crossref sync."""
+    """Background worker for multi-source RSS/OpenAlex/Crossref updates."""
 
     finished_ok = pyqtSignal(dict)
     failed = pyqtSignal(str)
@@ -559,8 +448,59 @@ class SyncWorker(QThread):
             db.close()
 
 
+class StudySearchWorker(QThread):
+    """Background worker for dedicated live literature Study Search."""
+
+    finished_ok = pyqtSignal(dict)
+    failed = pyqtSignal(str)
+
+    def __init__(self, query: str, sort: str, field_scope: str) -> None:
+        super().__init__()
+        self.query = query
+        self.sort = sort
+        self.field_scope = field_scope
+
+    def run(self) -> None:
+        try:
+            cfg = ConfigManager()
+            qe = QueryEngine(cfg)
+            res = asyncio.run(
+                run_live_study_search(
+                    query=self.query,
+                    sort=self.sort,
+                    field_scope=self.field_scope,
+                    limit=35,
+                    query_engine=qe,
+                )
+            )
+            self.finished_ok.emit(res)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class ThumbnailWorker(QThread):
+    """Background worker that downloads Figure 1 / graphical abstracts cleanly."""
+
+    thumbnail_ready = pyqtSignal(str, str)
+
+    def __init__(self, papers: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.papers = papers
+
+    def run(self) -> None:
+        for p in self.papers[:14]:
+            if self.isInterruptionRequested():
+                return
+            cid = p.get("canonical_id") or ""
+            if not cid:
+                continue
+            path = fetch_and_cache_thumbnail(p)
+            if path and not self.isInterruptionRequested():
+                self.thumbnail_ready.emit(cid, str(path))
+
+
 class ManualAddWorker(QThread):
-    """Background DOI/URL resolver for adding papers manually."""
+    """Background DOI/URL resolver for manually added papers."""
 
     finished_ok = pyqtSignal(dict)
     failed = pyqtSignal(str)
@@ -684,16 +624,101 @@ class ManualPaperDialog(QDialog):
         self.status_lbl.setText(f"Could not add: {err}")
 
 
-class ManageDialog(QDialog):
-    """Unified dialog to manage Research Goals, Researchers, Journals, and Browser Preferences."""
+class AppearanceDialog(QDialog):
+    """Live Appearance & Format Studio (theme, layout format, text scale, journal color mode)."""
 
-    config_changed = pyqtSignal(bool)  # arg: needs_sync
+    appearance_changed = pyqtSignal(dict)
+
+    def __init__(self, settings: dict[str, Any], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("ResearchPulse — Appearance & Layout")
+        self.setMinimumWidth(420)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+
+        lay.addWidget(QLabel("Color Palette (Day / Night):"))
+        self.theme_combo = QComboBox()
+        curr_theme = settings.get("theme") or "paper"
+        t_idx = 0
+        for idx, (k, meta) in enumerate(THEMES.items()):
+            self.theme_combo.addItem(meta["label"], k)
+            if k == curr_theme:
+                t_idx = idx
+        self.theme_combo.setCurrentIndex(t_idx)
+        self.theme_combo.currentIndexChanged.connect(self._emit_update)
+        lay.addWidget(self.theme_combo)
+
+        lay.addWidget(QLabel("Card Layout Format:"))
+        self.format_combo = QComboBox()
+        curr_fmt = settings.get("card_format") or "showcase"
+        f_idx = 0
+        for idx, (label, val) in enumerate(FORMAT_OPTIONS):
+            self.format_combo.addItem(label, val)
+            if val == curr_fmt:
+                f_idx = idx
+        self.format_combo.setCurrentIndex(f_idx)
+        self.format_combo.currentIndexChanged.connect(self._emit_update)
+        lay.addWidget(self.format_combo)
+
+        lay.addWidget(QLabel("Text & Card Size:"))
+        self.scale_combo = QComboBox()
+        curr_scale = int(settings.get("font_scale") or 100)
+        s_idx = 1
+        for idx, (label, val) in enumerate(FONT_SCALE_OPTIONS):
+            self.scale_combo.addItem(label, val)
+            if val == curr_scale:
+                s_idx = idx
+        self.scale_combo.setCurrentIndex(s_idx)
+        self.scale_combo.currentIndexChanged.connect(self._emit_update)
+        lay.addWidget(self.scale_combo)
+
+        lay.addWidget(QLabel("Journal Color Coding:"))
+        self.color_combo = QComboBox()
+        self.color_combo.addItem("Authentic Journal Signature Colors", "journal")
+        self.color_combo.addItem("Minimal Monochrome", "minimal")
+        self.color_combo.setCurrentIndex(1 if settings.get("color_style") == "minimal" else 0)
+        self.color_combo.currentIndexChanged.connect(self._emit_update)
+        lay.addWidget(self.color_combo)
+
+        self.thumb_cb = QCheckBox("Show Graphical Abstracts & Journal Cover Visuals")
+        self.thumb_cb.setChecked(bool(settings.get("show_thumbnails", True)))
+        self.thumb_cb.toggled.connect(self._emit_update)
+        lay.addWidget(self.thumb_cb)
+
+        bottom = QHBoxLayout()
+        bottom.addStretch()
+        done_btn = QPushButton("Done")
+        done_btn.clicked.connect(self.accept)
+        bottom.addWidget(done_btn)
+        lay.addLayout(bottom)
+
+    def _emit_update(self) -> None:
+        theme_key = self.theme_combo.currentData()
+        is_dark = THEMES.get(theme_key, THEMES["paper"])["dark"]
+        payload = {
+            "theme": theme_key,
+            "card_format": self.format_combo.currentData(),
+            "font_scale": int(self.scale_combo.currentData()),
+            "color_style": self.color_combo.currentData(),
+            "show_thumbnails": self.thumb_cb.isChecked(),
+        }
+        if is_dark:
+            payload["last_night_theme"] = theme_key
+        else:
+            payload["last_day_theme"] = theme_key
+        self.appearance_changed.emit(payload)
+
+
+class ManageDialog(QDialog):
+    """Back-panel dialog for Private Research Profile, Journals, Field Scope, and Browser."""
+
+    config_changed = pyqtSignal(bool)
 
     def __init__(self, config_manager: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.config_manager = config_manager
-        self.setWindowTitle("GeoPulse — Goals, Journals & Preferences")
-        self.resize(620, 520)
+        self.setWindowTitle("ResearchPulse — Private Research Profile & Journals")
+        self.resize(650, 560)
         self._lookup_worker: LookupWorker | None = None
         self._needs_sync = False
 
@@ -701,7 +726,7 @@ class ManageDialog(QDialog):
         self.tabs = QTabWidget()
         root.addWidget(self.tabs)
 
-        self._build_goals_tab()
+        self._build_profile_tab()
         self._build_journals_tab()
         self._build_prefs_tab()
 
@@ -716,17 +741,38 @@ class ManageDialog(QDialog):
         self.config_changed.emit(self._needs_sync)
         self.accept()
 
-    def _build_goals_tab(self) -> None:
+    def _build_profile_tab(self) -> None:
         tab = QWidget()
         lay = QVBoxLayout(tab)
 
-        # Add topic goal
+        info = QLabel(
+            "Private Research Goals & Followed Researchers silently rank your daily feed and remain hidden from the main screen."
+        )
+        info.setWordWrap(True)
+        info.setObjectName("BrandSub")
+        lay.addWidget(info)
+
+        # Front bar quick keywords editor
+        kw_lbl = QLabel("Front Bar Quick Keywords (comma-separated, neutral tags shown on main screen):")
+        kw_lbl.setStyleSheet("font-weight: 600;")
+        lay.addWidget(kw_lbl)
+
+        kw_row = QHBoxLayout()
+        cfg = self.config_manager.load_config()
+        self.qk_input = QLineEdit(", ".join(cfg.get("quick_keywords", [])))
+        save_qk_btn = QPushButton("Save Keywords")
+        save_qk_btn.clicked.connect(self._save_quick_keywords)
+        kw_row.addWidget(self.qk_input, 1)
+        kw_row.addWidget(save_qk_btn)
+        lay.addLayout(kw_row)
+
+        # Add private topic goal
         add_row = QHBoxLayout()
         self.new_goal_input = QLineEdit()
-        self.new_goal_input.setPlaceholderText("New topic goal (e.g., Slab tear evidences in Tibet)")
-        add_goal_btn = QPushButton("+ Add Topic Goal")
+        self.new_goal_input.setPlaceholderText("Add private research goal (e.g., Slab tear evidences in Tibet)")
+        add_goal_btn = QPushButton("+ Add Goal")
         add_goal_btn.clicked.connect(self._add_topic_goal)
-        add_row.addWidget(self.new_goal_input)
+        add_row.addWidget(self.new_goal_input, 1)
         add_row.addWidget(add_goal_btn)
         lay.addLayout(add_row)
 
@@ -738,9 +784,9 @@ class ManageDialog(QDialog):
         self.goals_scroll.setWidget(self.goals_list_widget)
         lay.addWidget(self.goals_scroll, 1)
 
-        # Add researcher via OpenAlex lookup
+        # Follow researcher via OpenAlex
         res_hdr = QLabel("Follow a Researcher (OpenAlex Lookup):")
-        res_hdr.setStyleSheet("font-weight: 600; margin-top: 6px;")
+        res_hdr.setStyleSheet("font-weight: 600; margin-top: 4px;")
         lay.addWidget(res_hdr)
 
         res_row = QHBoxLayout()
@@ -748,7 +794,7 @@ class ManageDialog(QDialog):
         self.author_search_input.setPlaceholderText("Search researcher name (e.g., Louis Moresi)")
         self.author_search_btn = QPushButton("Search")
         self.author_search_btn.clicked.connect(self._search_author)
-        res_row.addWidget(self.author_search_input)
+        res_row.addWidget(self.author_search_input, 1)
         res_row.addWidget(self.author_search_btn)
         lay.addLayout(res_row)
 
@@ -756,18 +802,19 @@ class ManageDialog(QDialog):
         lay.addLayout(self.author_results_box)
 
         self._reload_goals_list()
-        self.tabs.addTab(tab, "Research Goals & People")
+        self.tabs.addTab(tab, "Private Research Profile")
+
+    def _save_quick_keywords(self) -> None:
+        raw = [s.strip() for s in self.qk_input.text().split(",") if s.strip()]
+        self.config_manager.set_quick_keywords(raw)
+        QMessageBox.information(self, "ResearchPulse", "Front bar keywords updated.")
 
     def _reload_goals_list(self) -> None:
-        while self.goals_list_layout.count():
-            child = self.goals_list_layout.takeAt(0)
-            if child.widget():
-                child.widget().deleteLater()
-
+        self._clear_layout(self.goals_list_layout)
         cfg = self.config_manager.load_config()
         for plan in cfg.get("plans", []):
             row = QHBoxLayout()
-            cb = QCheckBox(plan.get("title", ""))
+            cb = QCheckBox(f"Topic: {plan.get('title', '')}")
             cb.setChecked(bool(plan.get("enabled", True)))
             cb.toggled.connect(lambda checked, pid=plan["id"]: self._toggle_item("plans", pid, checked))
             del_btn = QPushButton("Remove")
@@ -781,7 +828,7 @@ class ManageDialog(QDialog):
         for res in cfg.get("researchers", []):
             row = QHBoxLayout()
             aff = f" ({res['affiliation_hint']})" if res.get("affiliation_hint") else ""
-            cb = QCheckBox(f"👤 {res.get('name', '')}{aff}")
+            cb = QCheckBox(f"Author: {res.get('name', '')}{aff}")
             cb.setChecked(bool(res.get("enabled", True)))
             cb.toggled.connect(lambda checked, rid=res["id"]: self._toggle_item("researchers", rid, checked))
             del_btn = QPushButton("Unfollow")
@@ -868,12 +915,26 @@ class ManageDialog(QDialog):
         tab = QWidget()
         lay = QVBoxLayout(tab)
 
+        scope_row = QHBoxLayout()
+        scope_row.addWidget(QLabel("Primary Academic Field Scope:"))
+        self.scope_combo = QComboBox()
+        curr_scope = str((self.config_manager.load_config().get("settings") or {}).get("field_scope") or "19")
+        s_idx = 0
+        for idx, (fid, fname) in enumerate(FIELD_SCOPES):
+            self.scope_combo.addItem(fname, fid)
+            if fid == curr_scope:
+                s_idx = idx
+        self.scope_combo.setCurrentIndex(s_idx)
+        self.scope_combo.currentIndexChanged.connect(self._on_scope_changed)
+        scope_row.addWidget(self.scope_combo, 1)
+        lay.addLayout(scope_row)
+
         search_row = QHBoxLayout()
         self.journal_search_input = QLineEdit()
-        self.journal_search_input.setPlaceholderText("Add journal via OpenAlex search (e.g., Lithos)")
+        self.journal_search_input.setPlaceholderText("Add any journal via OpenAlex search (e.g., Nature, Lithos, PNAS)")
         self.journal_search_btn = QPushButton("Search")
         self.journal_search_btn.clicked.connect(self._search_journal)
-        search_row.addWidget(self.journal_search_input)
+        search_row.addWidget(self.journal_search_input, 1)
         search_row.addWidget(self.journal_search_btn)
         lay.addLayout(search_row)
 
@@ -889,7 +950,11 @@ class ManageDialog(QDialog):
         lay.addWidget(scroll, 1)
 
         self._reload_journals_list()
-        self.tabs.addTab(tab, "Watched Journals")
+        self.tabs.addTab(tab, "Journals & Field")
+
+    def _on_scope_changed(self) -> None:
+        self.config_manager.update_settings({"field_scope": self.scope_combo.currentData()})
+        self._needs_sync = True
 
     def _reload_journals_list(self) -> None:
         self._clear_layout(self.journals_list_layout)
@@ -899,7 +964,10 @@ class ManageDialog(QDialog):
             cb = QCheckBox(f"{j.get('name', '')} ({j.get('short_name', '')})")
             cb.setChecked(bool(j.get("enabled", True)))
             cb.toggled.connect(lambda checked, jid=j["id"]: self._toggle_item("journals", jid, checked))
+            del_btn = QPushButton("Remove")
+            del_btn.clicked.connect(lambda _, jid=j["id"]: self._delete_item("journals", jid))
             row.addWidget(cb, 1)
+            row.addWidget(del_btn)
             wrap = QWidget()
             wrap.setLayout(row)
             self.journals_list_layout.addWidget(wrap)
@@ -959,7 +1027,7 @@ class ManageDialog(QDialog):
         lay.addWidget(QLabel("Open Article Links In:"))
         brow_row = QHBoxLayout()
         self.browser_combo = QComboBox()
-        self._browser_opts = [
+        opts = [
             ("System Default (Brave / Chrome)", "system"),
             ("Brave Browser", "brave"),
             ("Google Chrome", "chrome"),
@@ -968,7 +1036,7 @@ class ManageDialog(QDialog):
         ]
         curr_pref = (s.get("preferred_browser") or "system").lower()
         curr_idx = 0
-        for idx, (label, val) in enumerate(self._browser_opts):
+        for idx, (label, val) in enumerate(opts):
             self.browser_combo.addItem(label, val)
             if val == curr_pref:
                 curr_idx = idx
@@ -1009,7 +1077,7 @@ class ManageDialog(QDialog):
         paths_lbl.setStyleSheet("color: #64748B; font-size: 11px; margin-top: 10px;")
         lay.addWidget(paths_lbl)
 
-        self.tabs.addTab(tab, "Preferences")
+        self.tabs.addTab(tab, "Browser & Sync")
 
     def _save_prefs(self) -> None:
         self.config_manager.update_settings(
@@ -1020,7 +1088,7 @@ class ManageDialog(QDialog):
                 "minimize_to_tray": self.tray_cb.isChecked(),
             }
         )
-        QMessageBox.information(self, "GeoPulse", "Preferences saved.")
+        QMessageBox.information(self, "ResearchPulse", "Preferences saved.")
 
     @staticmethod
     def _on_lookup_err(box: QVBoxLayout, btn: QPushButton, err: str) -> None:
@@ -1039,8 +1107,8 @@ class ManageDialog(QDialog):
                 c.widget().deleteLater()
 
 
-class GeoPulseWindow(QMainWindow):
-    """Main GeoPulse editorial desktop window."""
+class ResearchPulseWindow(QMainWindow):
+    """Main ResearchPulse visual research brief and live study dashboard."""
 
     def __init__(self, start_minimized: bool = False) -> None:
         super().__init__()
@@ -1051,28 +1119,46 @@ class GeoPulseWindow(QMainWindow):
 
         self.cfg = self.config_manager.load_config()
         settings = self.cfg.get("settings") or {}
-        self.theme = settings.get("theme") or "light"
-        self.goal_filter = ""
+        self.theme = settings.get("theme") or "paper"
+        if self.theme not in THEMES:
+            self.theme = "paper"
+        self.card_format = settings.get("card_format") or "showcase"
+        self.font_scale = int(settings.get("font_scale") or 100)
+        self.color_style = settings.get("color_style") or "journal"
+        self.show_thumbnails = bool(settings.get("show_thumbnails", True))
+        self.field_scope = str(settings.get("field_scope") or "19")
+
+        self.saved_only = False
+        self.active_keyword = ""
         self.journal_id = ""
         self.days = 30
         self.sort_mode = "relevant"
-        self.search_query = ""
+        self.local_filter_q = ""
         self.latest_limit = 35
         self._wide_grid = True
         self._force_quit = False
+
+        # Study Search mode state
+        self.study_mode = False
+        self.study_data: dict[str, Any] | None = None
+        self.study_sort = "relevance"
+
         self._sync_worker: SyncWorker | None = None
+        self._study_worker: StudySearchWorker | None = None
+        self._thumb_worker: ThumbnailWorker | None = None
+        self._thumb_labels: dict[str, tuple[ClickableWidgetLabel, int, int]] = {}
         self._current_featured: list[dict[str, Any]] = []
         self._current_latest: list[dict[str, Any]] = []
         self._latest_total = 0
 
-        self.setWindowTitle("GeoPulse — Earth & Solid-Earth Research Brief")
+        self.setWindowTitle("ResearchPulse — Scientific Literature & Study Brief")
         if ICON_PATH.exists():
             self.setWindowIcon(QIcon(str(ICON_PATH)))
-        self.setMinimumSize(420, 560)
-        self.resize(960, 780)
+        self.setMinimumSize(440, 560)
+        self.resize(1040, 820)
 
         self._build_ui()
-        self._apply_theme()
+        self._apply_appearance()
         self._setup_tray()
         self._setup_timers()
 
@@ -1081,11 +1167,12 @@ class GeoPulseWindow(QMainWindow):
 
         QShortcut(QKeySequence("Ctrl+Q"), self).activated.connect(self.quit_app)
         QShortcut(QKeySequence("F5"), self).activated.connect(lambda: self.start_sync("all"))
+        QShortcut(QKeySequence("Ctrl+="), self).activated.connect(lambda: self._step_font_scale(1))
+        QShortcut(QKeySequence("Ctrl+-"), self).activated.connect(lambda: self._step_font_scale(-1))
 
         if not start_minimized:
             self.show()
 
-        # Delay startup background sync slightly so cold window render stays < 0.5s
         QTimer.singleShot(2500, self.maybe_auto_sync)
 
     def _build_ui(self) -> None:
@@ -1096,18 +1183,18 @@ class GeoPulseWindow(QMainWindow):
         main_lay.setContentsMargins(0, 0, 0, 0)
         main_lay.setSpacing(0)
 
-        # Zone A1: Sticky Top Masthead
+        # Zone A1: Top Masthead
         masthead = QFrame()
         masthead.setObjectName("Masthead")
         mh_lay = QHBoxLayout(masthead)
-        mh_lay.setContentsMargins(16, 10, 16, 10)
-        mh_lay.setSpacing(10)
+        mh_lay.setContentsMargins(16, 9, 16, 9)
+        mh_lay.setSpacing(8)
 
         brand_col = QVBoxLayout()
         brand_col.setSpacing(1)
-        brand_title = QLabel("GeoPulse")
+        brand_title = QLabel("ResearchPulse")
         brand_title.setObjectName("BrandTitle")
-        self.sync_status_lbl = QLabel("Earth & Solid-Earth Research Brief")
+        self.sync_status_lbl = QLabel("Visual Literature & Study Brief")
         self.sync_status_lbl.setObjectName("BrandSub")
         brand_col.addWidget(brand_title)
         brand_col.addWidget(self.sync_status_lbl)
@@ -1122,66 +1209,127 @@ class GeoPulseWindow(QMainWindow):
         self.saved_btn.setCheckable(True)
         self.saved_btn.clicked.connect(self._toggle_saved_view)
 
-        self.manage_btn = QPushButton("⚙ Goals & Journals")
+        self.appear_btn = QPushButton("🎨 Appearance")
+        self.appear_btn.setObjectName("ToolBtn")
+        self.appear_btn.clicked.connect(self._open_appearance_dialog)
+
+        self.theme_btn = QPushButton("☾")
+        self.theme_btn.setObjectName("ToolBtn")
+        self.theme_btn.setToolTip("Toggle Day / Night Theme")
+        self.theme_btn.clicked.connect(self._toggle_day_night)
+
+        self.manage_btn = QPushButton("⚙ Setup")
         self.manage_btn.setObjectName("ToolBtn")
+        self.manage_btn.setToolTip("Private Research Profile, Journals & Browser")
         self.manage_btn.clicked.connect(self._open_manage_dialog)
 
-        self.theme_btn = QPushButton("☾" if self.theme == "light" else "☀")
-        self.theme_btn.setObjectName("ToolBtn")
-        self.theme_btn.setToolTip("Toggle Editorial Light / Dark Theme")
-        self.theme_btn.clicked.connect(self._toggle_theme)
-
-        for b in (self.refresh_btn, self.saved_btn, self.manage_btn, self.theme_btn):
+        for b in (self.refresh_btn, self.saved_btn, self.appear_btn, self.theme_btn, self.manage_btn):
             mh_lay.addWidget(b)
         main_lay.addWidget(masthead)
 
-        # Zone A2: Research Goals Bar
-        goals_bar = QFrame()
-        goals_bar.setObjectName("GoalsBar")
-        gb_lay = QVBoxLayout(goals_bar)
-        gb_lay.setContentsMargins(16, 8, 16, 8)
-        gb_lay.setSpacing(6)
+        # Zone A2: Neutral Keyword & Dedicated Study Search Bar (Zero Personal Goals/People)
+        kw_bar = QFrame()
+        kw_bar.setObjectName("KeywordBar")
+        kb_lay = QVBoxLayout(kw_bar)
+        kb_lay.setContentsMargins(16, 8, 16, 8)
+        kb_lay.setSpacing(7)
 
-        self.goals_flow = FlowLayout(spacing=6)
-        self.quick_goal_input = QLineEdit()
-        self.quick_goal_input.setPlaceholderText("+ Add research goal (e.g. Himalayan anisotropy) ↵")
-        self.quick_goal_input.setMinimumWidth(230)
-        self.quick_goal_input.setMaximumWidth(280)
-        self.quick_goal_input.returnPressed.connect(self._quick_add_goal)
-        gb_lay.addLayout(self.goals_flow)
-        main_lay.addWidget(goals_bar)
+        study_row = QHBoxLayout()
+        study_row.setSpacing(6)
+        self.study_input = QLineEdit()
+        self.study_input.setPlaceholderText(
+            "Study any topic (e.g., slab tear Myanmar, crustal thickening Arunachal) and press Enter ↵"
+        )
+        self.study_input.returnPressed.connect(self._trigger_study_from_input)
 
-        # Scroll Area containing Featured & Latest sections
+        self.study_scope_combo = QComboBox()
+        self.study_scope_combo.addItem("My Field", "field")
+        self.study_scope_combo.addItem("All Fields", "all")
+
+        self.study_btn = QPushButton("Study Search")
+        self.study_btn.setObjectName("PrimaryBtn")
+        self.study_btn.clicked.connect(self._trigger_study_from_input)
+
+        study_row.addWidget(self.study_input, 1)
+        study_row.addWidget(self.study_scope_combo)
+        study_row.addWidget(self.study_btn)
+        kb_lay.addLayout(study_row)
+
+        self.keywords_flow = FlowLayout(spacing=6)
+        kb_lay.addLayout(self.keywords_flow)
+        main_lay.addWidget(kw_bar)
+
+        # Scroll Area
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("ScrollContent")
         self.content_lay = QVBoxLayout(self.scroll_content)
-        self.content_lay.setContentsMargins(18, 16, 18, 24)
-        self.content_lay.setSpacing(14)
+        self.content_lay.setContentsMargins(18, 14, 18, 24)
+        self.content_lay.setSpacing(13)
 
-        # Zone B: Featured for Your Research
-        feat_hdr = QLabel("Featured for Your Research")
+        # Live Study Banner (visible only in Study Search mode)
+        self.study_banner = QFrame()
+        self.study_banner.setObjectName("StudyBanner")
+        sb_lay = QHBoxLayout(self.study_banner)
+        sb_lay.setContentsMargins(12, 8, 12, 8)
+        sb_lay.setSpacing(8)
+        self.study_banner_lbl = QLabel("")
+        self.study_banner_lbl.setWordWrap(True)
+        sb_lay.addWidget(self.study_banner_lbl, 1)
+
+        self.study_sort_combo = QComboBox()
+        self.study_sort_combo.addItem("Best Match", "relevance")
+        self.study_sort_combo.addItem("Newest", "newest")
+        self.study_sort_combo.addItem("Most Cited Classics", "cited")
+        self.study_sort_combo.currentIndexChanged.connect(self._on_study_sort_changed)
+        sb_lay.addWidget(self.study_sort_combo)
+
+        self.pin_kw_btn = QPushButton("+ Pin Keyword")
+        self.pin_kw_btn.setObjectName("ToolBtn")
+        self.pin_kw_btn.clicked.connect(self._toggle_pin_current_keyword)
+        sb_lay.addWidget(self.pin_kw_btn)
+
+        self.study_scholar_btn = QPushButton("Scholar ↗")
+        self.study_scholar_btn.setObjectName("ToolBtn")
+        self.study_scholar_btn.clicked.connect(self._open_study_scholar)
+        sb_lay.addWidget(self.study_scholar_btn)
+
+        self.back_feed_btn = QPushButton("✕ Back to Feed")
+        self.back_feed_btn.setObjectName("ToolBtn")
+        self.back_feed_btn.clicked.connect(self._exit_study_mode)
+        sb_lay.addWidget(self.back_feed_btn)
+
+        self.study_banner.hide()
+        self.content_lay.addWidget(self.study_banner)
+
+        # Zone B: Featured Section
+        self.feat_section_wrap = QWidget()
+        fsw_lay = QVBoxLayout(self.feat_section_wrap)
+        fsw_lay.setContentsMargins(0, 0, 0, 0)
+        fsw_lay.setSpacing(9)
+        feat_hdr = QLabel("Featured Highlights")
         feat_hdr.setObjectName("SectionHeading")
-        self.content_lay.addWidget(feat_hdr)
+        fsw_lay.addWidget(feat_hdr)
         rule1 = QFrame()
         rule1.setObjectName("EditorialRule")
-        self.content_lay.addWidget(rule1)
+        fsw_lay.addWidget(rule1)
 
         self.featured_container = QWidget()
         self.featured_lay = QVBoxLayout(self.featured_container)
         self.featured_lay.setContentsMargins(0, 0, 0, 0)
         self.featured_lay.setSpacing(10)
-        self.content_lay.addWidget(self.featured_container)
+        fsw_lay.addWidget(self.featured_container)
+        self.content_lay.addWidget(self.feat_section_wrap)
 
-        # Zone C: Latest Journal Articles + Filter Bar
+        # Zone C: Latest Journal Articles (or Study Results)
         latest_hdr_row = QHBoxLayout()
-        latest_hdr = QLabel("Latest Journal Articles")
-        latest_hdr.setObjectName("SectionHeading")
+        self.latest_hdr_lbl = QLabel("Latest Journal Articles")
+        self.latest_hdr_lbl.setObjectName("SectionHeading")
         self.latest_count_lbl = QLabel("")
         self.latest_count_lbl.setObjectName("BrandSub")
-        latest_hdr_row.addWidget(latest_hdr)
+        latest_hdr_row.addWidget(self.latest_hdr_lbl)
         latest_hdr_row.addWidget(self.latest_count_lbl)
         latest_hdr_row.addStretch()
 
@@ -1199,7 +1347,9 @@ class GeoPulseWindow(QMainWindow):
         rule2.setObjectName("EditorialRule")
         self.content_lay.addWidget(rule2)
 
-        filter_row = QHBoxLayout()
+        self.filter_bar_widget = QWidget()
+        filter_row = QHBoxLayout(self.filter_bar_widget)
+        filter_row.setContentsMargins(0, 0, 0, 0)
         filter_row.setSpacing(8)
         self.sort_combo = QComboBox()
         self.sort_combo.addItem("Relevant & Recent", "relevant")
@@ -1217,24 +1367,24 @@ class GeoPulseWindow(QMainWindow):
         self.journal_combo = QComboBox()
         self.journal_combo.currentIndexChanged.connect(self._on_filter_changed)
 
-        self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Filter titles, findings, authors…")
-        self._search_timer = QTimer(self)
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(150)
-        self._search_timer.timeout.connect(self._on_filter_changed)
-        self.search_input.textChanged.connect(lambda: self._search_timer.start())
+        self.local_filter_input = QLineEdit()
+        self.local_filter_input.setPlaceholderText("Filter loaded articles…")
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(150)
+        self._filter_timer.timeout.connect(self._on_filter_changed)
+        self.local_filter_input.textChanged.connect(lambda: self._filter_timer.start())
 
         filter_row.addWidget(self.sort_combo)
         filter_row.addWidget(self.days_combo)
         filter_row.addWidget(self.journal_combo)
-        filter_row.addWidget(self.search_input, 1)
-        self.content_lay.addLayout(filter_row)
+        filter_row.addWidget(self.local_filter_input, 1)
+        self.content_lay.addWidget(self.filter_bar_widget)
 
         self.latest_container = QWidget()
         self.latest_lay = QVBoxLayout(self.latest_container)
         self.latest_lay.setContentsMargins(0, 0, 0, 0)
-        self.latest_lay.setSpacing(8)
+        self.latest_lay.setSpacing(10)
         self.content_lay.addWidget(self.latest_container)
 
         self.load_more_btn = QPushButton("Load 35 more articles")
@@ -1252,16 +1402,40 @@ class GeoPulseWindow(QMainWindow):
         self._resize_timer.timeout.connect(self._check_responsive_grid)
 
         self._populate_journal_combo()
-        self._rebuild_goal_chips()
+        self._rebuild_keyword_chips()
 
-    def _apply_theme(self) -> None:
-        self.setStyleSheet(LIGHT_QSS if self.theme == "light" else DARK_QSS)
-        self.theme_btn.setText("☾" if self.theme == "light" else "☀")
+    def _is_dark(self) -> bool:
+        return bool(THEMES.get(self.theme, THEMES["paper"])["dark"])
 
-    def _toggle_theme(self) -> None:
-        self.theme = "dark" if self.theme == "light" else "light"
+    def _apply_appearance(self) -> None:
+        self.setStyleSheet(build_stylesheet(self.theme, self.font_scale))
+        self.theme_btn.setText("☀" if self._is_dark() else "☾")
+
+    def _toggle_day_night(self) -> None:
+        s = self.cfg.get("settings") or {}
+        if self._is_dark():
+            next_theme = s.get("last_day_theme") or "paper"
+            if THEMES.get(next_theme, THEMES["paper"])["dark"]:
+                next_theme = "paper"
+        else:
+            next_theme = s.get("last_night_theme") or "slate"
+            if not THEMES.get(next_theme, THEMES["slate"])["dark"]:
+                next_theme = "slate"
+        self.theme = next_theme
         self.config_manager.update_settings({"theme": self.theme})
-        self._apply_theme()
+        self.cfg = self.config_manager.load_config()
+        self._apply_appearance()
+        self.refresh_view()
+
+    def _step_font_scale(self, delta: int) -> None:
+        scales = [v for _, v in FONT_SCALE_OPTIONS]
+        idx = scales.index(self.font_scale) if self.font_scale in scales else 1
+        new_idx = max(0, min(len(scales) - 1, idx + delta))
+        if new_idx != idx:
+            self.font_scale = scales[new_idx]
+            self.config_manager.update_settings({"font_scale": self.font_scale})
+            self._apply_appearance()
+            self.refresh_view()
 
     def _setup_tray(self) -> None:
         self.tray: QSystemTrayIcon | None = None
@@ -1269,13 +1443,13 @@ class GeoPulseWindow(QMainWindow):
             return
         icon = QIcon(str(ICON_PATH)) if ICON_PATH.exists() else self.windowIcon()
         self.tray = QSystemTrayIcon(icon, self)
-        self.tray.setToolTip("GeoPulse Research Brief")
+        self.tray.setToolTip("ResearchPulse")
         menu = QMenu()
-        show_act = QAction("Open GeoPulse", self)
+        show_act = QAction("Open ResearchPulse", self)
         show_act.triggered.connect(self._raise_window)
-        sync_act = QAction("Refresh Now", self)
+        sync_act = QAction("Refresh Feeds", self)
         sync_act.triggered.connect(lambda: self.start_sync("all"))
-        quit_act = QAction("Quit GeoPulse", self)
+        quit_act = QAction("Quit ResearchPulse", self)
         quit_act.triggered.connect(self.quit_app)
         menu.addAction(show_act)
         menu.addAction(sync_act)
@@ -1296,6 +1470,9 @@ class GeoPulseWindow(QMainWindow):
 
     def quit_app(self) -> None:
         self._force_quit = True
+        if self._thumb_worker and self._thumb_worker.isRunning():
+            self._thumb_worker.requestInterruption()
+            self._thumb_worker.wait(500)
         if self.tray:
             self.tray.hide()
         self.db.close()
@@ -1307,7 +1484,7 @@ class GeoPulseWindow(QMainWindow):
             event.ignore()
             self.hide()
             return
-        self.db.close()
+        self.quit_app()
         super().closeEvent(event)
 
     def resizeEvent(self, event: Any) -> None:
@@ -1318,11 +1495,11 @@ class GeoPulseWindow(QMainWindow):
         now_wide = self.width() >= 760
         if now_wide != self._wide_grid:
             self._wide_grid = now_wide
-            self._render_featured()
+            self._render_current_sections()
 
     def _setup_timers(self) -> None:
         self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(15 * 60 * 1000)  # Check every 15 min
+        self._poll_timer.setInterval(15 * 60 * 1000)
         self._poll_timer.timeout.connect(self.maybe_auto_sync)
         self._poll_timer.start()
 
@@ -1336,8 +1513,7 @@ class GeoPulseWindow(QMainWindow):
             return
         try:
             dt = datetime.strptime(last["synced_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            elapsed_min = (datetime.now(timezone.utc) - dt).total_seconds() / 60.0
-            if elapsed_min >= rss_mins:
+            if (datetime.now(timezone.utc) - dt).total_seconds() / 60.0 >= rss_mins:
                 self.start_sync("all")
         except ValueError:
             self.start_sync("all")
@@ -1355,16 +1531,16 @@ class GeoPulseWindow(QMainWindow):
     def _on_sync_finished(self, res: dict[str, Any]) -> None:
         self.refresh_btn.setEnabled(True)
         self.cfg = self.config_manager.load_config()
-        self.refresh_view()
+        if not self.study_mode:
+            self.refresh_view()
         new_n = res.get("new", 0)
-        if new_n > 0:
-            self.sync_status_lbl.setText(f"Updated just now · +{new_n} new articles")
-        else:
-            self.sync_status_lbl.setText("Updated just now")
+        self.sync_status_lbl.setText(
+            f"Updated just now · +{new_n} new" if new_n > 0 else "Updated just now"
+        )
 
     def _on_sync_failed(self, err: str) -> None:
         self.refresh_btn.setEnabled(True)
-        self.sync_status_lbl.setText(f"Sync warning: {err[:60]}")
+        self.sync_status_lbl.setText(f"Sync warning: {err[:55]}")
 
     def _populate_journal_combo(self) -> None:
         curr = self.journal_combo.currentData() if self.journal_combo.count() else ""
@@ -1378,71 +1554,133 @@ class GeoPulseWindow(QMainWindow):
         self.journal_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self.journal_combo.blockSignals(False)
 
-    def _rebuild_goal_chips(self) -> None:
-        # Remove existing widgets from flow except quick_goal_input
-        widgets_to_remove: list[QWidget] = []
-        while self.goals_flow.count():
-            item = self.goals_flow.takeAt(0)
-            w = item.widget()
-            if w and w is not self.quick_goal_input:
-                widgets_to_remove.append(w)
-        for w in widgets_to_remove:
-            w.deleteLater()
+    def _rebuild_keyword_chips(self) -> None:
+        while self.keywords_flow.count():
+            item = self.keywords_flow.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
 
-        def make_chip(label: str, g_key: str) -> None:
-            btn = QPushButton(label)
-            btn.setObjectName("GoalChip")
+        feed_btn = QPushButton("Daily Feed")
+        feed_btn.setObjectName("KeywordChip")
+        feed_btn.setCheckable(True)
+        feed_btn.setChecked(not self.study_mode and not self.saved_only)
+        feed_btn.clicked.connect(self._exit_study_mode)
+        self.keywords_flow.addWidget(feed_btn)
+
+        for kw in self.cfg.get("quick_keywords", []):
+            btn = QPushButton(kw)
+            btn.setObjectName("KeywordChip")
             btn.setCheckable(True)
-            btn.setChecked(self.goal_filter == g_key)
-            btn.clicked.connect(lambda _, k=g_key: self._select_goal(k))
-            self.goals_flow.addWidget(btn)
+            btn.setChecked(self.study_mode and self.active_keyword.lower() == kw.lower())
+            btn.clicked.connect(lambda _, k=kw: self.start_study_search(k))
+            self.keywords_flow.addWidget(btn)
 
-        make_chip("All Goals", "")
-        for plan in self.cfg.get("plans", []):
-            if plan.get("enabled", True):
-                make_chip(plan["title"], f"plan:{plan['id']}")
-        for res in self.cfg.get("researchers", []):
-            if res.get("enabled", True):
-                make_chip(f"👤 {res['name']}", f"res:{res['id']}")
+    def _trigger_study_from_input(self) -> None:
+        q = self.study_input.text().strip()
+        if q:
+            self.start_study_search(q)
 
-        self.goals_flow.addWidget(self.quick_goal_input)
+    def start_study_search(self, query: str) -> None:
+        q = (query or "").strip()
+        if not q:
+            return
+        self.study_mode = True
+        self.saved_only = False
+        self.saved_btn.setChecked(False)
+        self.active_keyword = q
+        self.study_input.setText(q)
+        self._rebuild_keyword_chips()
 
-    def _select_goal(self, g_key: str) -> None:
-        self.goal_filter = g_key
-        self.saved_btn.setChecked(g_key == "saved")
-        self.latest_limit = 35
-        self._rebuild_goal_chips()
+        self.study_btn.setEnabled(False)
+        self.study_banner.show()
+        self.study_banner_lbl.setText(f'Searching live literature for "{q}"…')
+        self.feat_section_wrap.hide()
+        self.filter_bar_widget.hide()
+        self.load_more_btn.hide()
+        self.latest_hdr_lbl.setText("Study Results")
+        self.latest_count_lbl.setText("")
+
+        scope_choice = self.study_scope_combo.currentData()
+        eff_scope = self.field_scope if scope_choice == "field" else "all"
+        self._study_worker = StudySearchWorker(q, self.study_sort, eff_scope)
+        self._study_worker.finished_ok.connect(self._on_study_results)
+        self._study_worker.failed.connect(self._on_study_failed)
+        self._study_worker.start()
+
+    def _on_study_results(self, data: dict[str, Any]) -> None:
+        self.study_btn.setEnabled(True)
+        self.study_data = data
+        eff_q = data.get("effective_query") or self.active_keyword
+        items = data.get("items") or []
+        if data.get("was_corrected"):
+            self.study_banner_lbl.setText(
+                f'Showing results for "{eff_q}" (corrected from "{data.get("query")}") · {len(items)} papers'
+            )
+        else:
+            self.study_banner_lbl.setText(f'Study topic: "{eff_q}" · {len(items)} papers')
+
+        pinned = any(k.lower() == eff_q.lower() for k in self.cfg.get("quick_keywords", []))
+        self.pin_kw_btn.setText("✓ Pinned" if pinned else "+ Pin Keyword")
+        self.latest_count_lbl.setText(f"· {len(items)} matches")
+        self._current_latest = items
+        self._latest_total = len(items)
+        self._render_current_sections()
+
+    def _on_study_failed(self, err: str) -> None:
+        self.study_btn.setEnabled(True)
+        self.study_banner_lbl.setText(f"Study search error: {err}")
+
+    def _on_study_sort_changed(self) -> None:
+        self.study_sort = self.study_sort_combo.currentData() or "relevance"
+        if self.study_mode and self.active_keyword:
+            self.start_study_search(self.active_keyword)
+
+    def _toggle_pin_current_keyword(self) -> None:
+        eff_q = (self.study_data or {}).get("effective_query") or self.active_keyword
+        if not eff_q:
+            return
+        curr = list(self.cfg.get("quick_keywords", []))
+        exists = [k for k in curr if k.lower() == eff_q.lower()]
+        if exists:
+            updated = [k for k in curr if k.lower() != eff_q.lower()]
+        else:
+            updated = curr + [eff_q]
+        self.config_manager.set_quick_keywords(updated)
+        self.cfg = self.config_manager.load_config()
+        self.pin_kw_btn.setText("✓ Pinned" if not exists else "+ Pin Keyword")
+        self._rebuild_keyword_chips()
+
+    def _open_study_scholar(self) -> None:
+        url = (self.study_data or {}).get("scholar_url") or (
+            f"https://scholar.google.com/scholar?q={quote_plus(self.active_keyword)}"
+        )
+        pref = (self.cfg.get("settings") or {}).get("preferred_browser") or "system"
+        open_url(url, preferred_browser=pref)
+
+    def _exit_study_mode(self) -> None:
+        self.study_mode = False
+        self.saved_only = False
+        self.saved_btn.setChecked(False)
+        self.active_keyword = ""
+        self.study_banner.hide()
+        self.filter_bar_widget.show()
+        self.latest_hdr_lbl.setText("Latest Journal Articles")
+        self._rebuild_keyword_chips()
         self.refresh_view()
 
     def _toggle_saved_view(self, checked: bool) -> None:
-        self.goal_filter = "saved" if checked else ""
+        self.study_mode = False
+        self.study_banner.hide()
+        self.saved_only = checked
         self.latest_limit = 35
-        self._rebuild_goal_chips()
+        self._rebuild_keyword_chips()
         self.refresh_view()
-
-    def _quick_add_goal(self) -> None:
-        title = self.quick_goal_input.text().strip()
-        if not title:
-            return
-        new_plan = self.config_manager.add_item(
-            "plans",
-            {"title": title, "enabled": True, "custom_query": "", "boost_terms": []},
-            id_prefix="plan",
-            label_key="title",
-        )
-        self.quick_goal_input.clear()
-        self.cfg = self.config_manager.load_config()
-        self.collector.rescore_all_papers()
-        self.goal_filter = f"plan:{new_plan['id']}"
-        self._rebuild_goal_chips()
-        self.refresh_view()
-        self.start_sync("plans")
 
     def _on_filter_changed(self) -> None:
         self.sort_mode = self.sort_combo.currentData() or "relevant"
         self.days = int(self.days_combo.currentData() or 0)
         self.journal_id = self.journal_combo.currentData() or ""
-        self.search_query = self.search_input.text().strip()
+        self.local_filter_q = self.local_filter_input.text().strip()
         self.latest_limit = 35
         self.refresh_view()
 
@@ -1451,35 +1689,39 @@ class GeoPulseWindow(QMainWindow):
         self.refresh_view()
 
     def refresh_view(self) -> None:
+        if self.study_mode:
+            self._render_current_sections()
+            return
+
+        goal_arg = "saved" if self.saved_only else ""
         data = self.db.get_featured_and_latest(
-            goal_filter=self.goal_filter,
+            goal_filter=goal_arg,
             journal_id=self.journal_id,
             days=self.days,
             sort=self.sort_mode,
-            q=self.search_query,
+            q=self.local_filter_q,
             limit=self.latest_limit,
             offset=0,
             max_featured=4,
         )
-        # Auto-fallback to All Time if default 30d window returned empty on sparse DB
         if (
             data["latest_total"] == 0
             and data["all_total"] > 0
             and self.days == 30
-            and not self.search_query
+            and not self.local_filter_q
             and not self.journal_id
-            and self.goal_filter != "saved"
+            and not self.saved_only
         ):
             self.days_combo.blockSignals(True)
-            self.days_combo.setCurrentIndex(3)  # All Time
+            self.days_combo.setCurrentIndex(3)
             self.days_combo.blockSignals(False)
             self.days = 0
             data = self.db.get_featured_and_latest(
-                goal_filter=self.goal_filter,
+                goal_filter=goal_arg,
                 journal_id=self.journal_id,
                 days=0,
                 sort=self.sort_mode,
-                q=self.search_query,
+                q=self.local_filter_q,
                 limit=self.latest_limit,
                 offset=0,
                 max_featured=4,
@@ -1490,6 +1732,7 @@ class GeoPulseWindow(QMainWindow):
         self._latest_total = data["latest_total"]
 
         self.saved_btn.setText(f"Saved ★ ({data['saved_count']})")
+        self.latest_hdr_lbl.setText("Saved Papers ★" if self.saved_only else "Latest Journal Articles")
         self.latest_count_lbl.setText(f"· {self._latest_total} articles")
         last = self.db.get_last_sync()
         if last and not (self._sync_worker and self._sync_worker.isRunning()):
@@ -1497,8 +1740,52 @@ class GeoPulseWindow(QMainWindow):
                 f"{_format_relative_sync(last.get('synced_at'))} · {data['all_total']} articles indexed"
             )
 
-        self._render_featured()
+        self.feat_section_wrap.setVisible(
+            not self.saved_only and self.card_format == "showcase" and bool(self._current_featured)
+        )
+        self._render_current_sections()
+
+    def _render_current_sections(self) -> None:
+        self._thumb_labels.clear()
+        if self.feat_section_wrap.isVisible():
+            self._render_featured()
         self._render_latest()
+        self._schedule_thumbnail_fetches()
+
+    def _schedule_thumbnail_fetches(self) -> None:
+        if not self.show_thumbnails or self.card_format == "compact":
+            return
+        if self._thumb_worker and self._thumb_worker.isRunning():
+            self._thumb_worker.requestInterruption()
+            self._thumb_worker.wait(250)
+
+        need_fetch: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        pool = (self._current_featured if self.feat_section_wrap.isVisible() else []) + self._current_latest
+        for p in pool:
+            cid = p.get("canonical_id") or ""
+            if not cid or cid in seen or cid not in self._thumb_labels:
+                continue
+            seen.add(cid)
+            cp = cache_path_for_paper(cid)
+            if not cp.exists() and not cp.with_suffix(".miss").exists():
+                need_fetch.append(p)
+            if len(need_fetch) >= 14:
+                break
+
+        if need_fetch:
+            self._thumb_worker = ThumbnailWorker(need_fetch)
+            self._thumb_worker.thumbnail_ready.connect(self._on_thumbnail_ready)
+            self._thumb_worker.start()
+
+    def _on_thumbnail_ready(self, cid: str, path_str: str) -> None:
+        entry = self._thumb_labels.get(cid)
+        if not entry:
+            return
+        lbl, tw, th = entry
+        pm = QPixmap(path_str)
+        if not pm.isNull():
+            lbl.setPixmap(pm.scaled(tw, th, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     @staticmethod
     def _clear_widget_layout(lay: QLayout) -> None:
@@ -1508,76 +1795,152 @@ class GeoPulseWindow(QMainWindow):
             if w:
                 w.deleteLater()
             elif item.layout():
-                GeoPulseWindow._clear_widget_layout(item.layout())
+                ResearchPulseWindow._clear_widget_layout(item.layout())
+
+    def _card_font(self, base_px: float, serif: bool, bold: bool = True) -> QFont:
+        scaled = max(10, round(base_px * self.font_scale / 100.0))
+        family = "Georgia" if serif else "Inter"
+        f = QFont(family)
+        f.setPixelSize(scaled)
+        f.setBold(bold)
+        return f
 
     def _build_article_card(self, paper: dict[str, Any], variant: str) -> QFrame:
+        t = THEMES.get(self.theme, THEMES["paper"])
+        style = get_journal_style(
+            paper.get("journal") or "",
+            paper.get("issn") or "",
+            color_style=self.color_style,
+        )
+
         card = QFrame()
         reasons = paper.get("match_reasons") or []
-        goal_labels = [
-            r.get("label", "") for r in reasons if r.get("type") in ("plan", "researcher") and r.get("label")
-        ]
-        has_goal = bool(goal_labels)
+        is_relevant = any(r.get("type") in ("plan", "researcher") for r in reasons)
 
-        if variant == "hero":
-            card.setObjectName("HeroCard")
-        elif variant == "feature":
-            card.setObjectName("FeatureCard")
-        else:
-            card.setObjectName("LatestCardGoal" if has_goal else "LatestCard")
-
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(14, 11, 14, 10)
-        lay.setSpacing(6)
-
-        # Kicker: JOURNAL · DATE · GOAL
-        journal_txt = (paper.get("journal") or "Preprint").upper()
-        date_txt = _format_pub_date(paper.get("pub_date") or "").upper()
-        kicker_parts = [journal_txt, date_txt]
-        if goal_labels:
-            kicker_parts.append(goal_labels[0].upper())
-        kicker = QLabel("  ·  ".join(kicker_parts))
-        kicker.setObjectName("KickerLabel" if variant == "hero" else "KickerLabelTeal")
-        kicker.setWordWrap(True)
-        kicker.setMinimumWidth(0)
-        kicker.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
-        lay.addWidget(kicker)
-
-        # Clickable Headline
-        head_obj = (
-            "HeroHeadline"
-            if variant == "hero"
-            else ("CardHeadlineRead" if paper.get("is_read") else "CardHeadline")
+        border_rule = (
+            f"border-top: 3px solid {style.primary};"
+            if variant in ("hero", "feature", "grid")
+            else f"border-left: 4px solid {style.primary};"
         )
-        headline = HeadlineLabel(paper.get("title") or "Untitled", object_name=head_obj)
-        headline.clicked.connect(lambda p=paper: self._open_paper_link(p))
-        lay.addWidget(headline)
+        card.setStyleSheet(
+            f"QFrame {{ background-color: {t['card']}; border: 1px solid {t['border']}; "
+            f"{border_rule} border-radius: 6px; }}"
+        )
 
-        # Key Finding standfirst (visible immediately!)
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(13, 11, 13, 10)
+        outer.setSpacing(7)
+
+        # Header meta bar: Journal Nameplate + Date + Citations + subtle Relevance marker (NO personal goal text)
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(7)
+        j_badge = QLabel((paper.get("journal") or "Preprint").upper())
+        j_badge.setStyleSheet(
+            f"background-color: {style.primary}; color: {style.badge_fg}; "
+            f"font-size: {max(9, round(10 * self.font_scale / 100))}px; "
+            "font-weight: 700; padding: 2px 7px; border-radius: 3px; border: none;"
+        )
+        meta_row.addWidget(j_badge)
+
+        date_lbl = QLabel(_format_pub_date(paper.get("pub_date") or "").upper())
+        date_lbl.setObjectName("AuthorsText")
+        meta_row.addWidget(date_lbl)
+
+        cites = int(paper.get("cited_by_count") or 0)
+        if cites > 0:
+            c_lbl = QLabel(f"Cited {cites}")
+            c_lbl.setObjectName("CitePill")
+            meta_row.addWidget(c_lbl)
+
+        if is_relevant and not self.study_mode:
+            rel_lbl = QLabel("★ HIGH RELEVANCE")
+            rel_lbl.setObjectName("RelevanceTag")
+            meta_row.addWidget(rel_lbl)
+
+        meta_row.addStretch()
+        outer.addLayout(meta_row)
+
+        # Visual thumbnail setup
+        show_vis = self.show_thumbnails and self.card_format != "compact"
+        thumb_lbl: ClickableWidgetLabel | None = None
+        if show_vis:
+            if variant in ("feature", "grid"):
+                tw, th = 280, 128
+            elif variant == "hero":
+                tw, th = 224, 140
+            else:
+                tw, th = 160, 106
+
+            thumb_lbl = ClickableWidgetLabel()
+            thumb_lbl.setFixedSize(tw, th)
+            thumb_lbl.setAlignment(Qt.AlignCenter)
+            thumb_lbl.clicked.connect(lambda p=paper: self._open_paper_link(p))
+            cid = paper.get("canonical_id") or ""
+            cached = cache_path_for_paper(cid) if cid else None
+            if cached and cached.exists():
+                pm = QPixmap(str(cached))
+                if not pm.isNull():
+                    thumb_lbl.setPixmap(pm.scaled(tw, th, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                else:
+                    thumb_lbl.setPixmap(paint_journal_cover_pixmap(paper, style, tw, th, dark_mode=self._is_dark()))
+            else:
+                thumb_lbl.setPixmap(paint_journal_cover_pixmap(paper, style, tw, th, dark_mode=self._is_dark()))
+                if cid:
+                    self._thumb_labels[cid] = (thumb_lbl, tw, th)
+
+        # Body content (headline + key finding + authors)
+        text_col = QVBoxLayout()
+        text_col.setSpacing(5)
+
+        head_px = 16.5 if variant == "hero" else (14.0 if variant in ("feature", "grid") else 13.5)
+        headline = ClickableWidgetLabel(paper.get("title") or "Untitled")
+        headline.setWordWrap(True)
+        headline.setMinimumWidth(0)
+        headline.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
+        headline.setFont(self._card_font(head_px, serif=style.serif_headline, bold=True))
+        head_col = t["muted"] if paper.get("is_read") else t["text"]
+        headline.setStyleSheet(f"color: {head_col}; border: none; background: transparent;")
+        headline.clicked.connect(lambda p=paper: self._open_paper_link(p))
+        text_col.addWidget(headline)
+
         finding = extract_key_finding(
             paper.get("abstract") or "",
             matched_terms=paper.get("matched_terms") or [],
-            max_chars=300 if variant == "hero" else (240 if variant == "feature" else 210),
+            max_chars=290 if variant == "hero" else (225 if variant in ("feature", "grid") else 205),
         )
         if paper.get("llm_note"):
             finding = f"{paper['llm_note']}  {finding}".strip()
         if finding:
             finding_lbl = QLabel(finding)
             finding_lbl.setObjectName("FindingText")
+            finding_lbl.setStyleSheet("border: none; background: transparent;")
             finding_lbl.setWordWrap(True)
             finding_lbl.setMinimumWidth(0)
             finding_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
-            lay.addWidget(finding_lbl)
+            text_col.addWidget(finding_lbl)
 
-        # Authors
         authors = paper.get("authors") or []
         if authors:
             auth_str = ", ".join(authors[:5]) + (" et al." if len(authors) > 5 else "")
             auth_lbl = QLabel(auth_str)
             auth_lbl.setObjectName("AuthorsText")
+            auth_lbl.setStyleSheet("border: none; background: transparent;")
             auth_lbl.setWordWrap(True)
             auth_lbl.setMinimumWidth(0)
             auth_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
-            lay.addWidget(auth_lbl)
+            text_col.addWidget(auth_lbl)
+
+        if thumb_lbl is not None and variant in ("feature", "grid"):
+            outer.addWidget(thumb_lbl, alignment=Qt.AlignCenter)
+            outer.addLayout(text_col)
+        elif thumb_lbl is not None:
+            split_row = QHBoxLayout()
+            split_row.setSpacing(12)
+            split_row.addLayout(text_col, 1)
+            split_row.addWidget(thumb_lbl, 0, Qt.AlignTop)
+            outer.addLayout(split_row)
+        else:
+            outer.addLayout(text_col)
 
         # Hidden full abstract toggle
         abs_box: QLabel | None = None
@@ -1590,9 +1953,9 @@ class GeoPulseWindow(QMainWindow):
             abs_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
             abs_box.setTextInteractionFlags(Qt.TextSelectableByMouse)
             abs_box.hide()
-            lay.addWidget(abs_box)
+            outer.addWidget(abs_box)
 
-        # Subtle editorial action links
+        # Editorial action row
         act_row = QHBoxLayout()
         act_row.setContentsMargins(0, 2, 0, 0)
         act_row.setSpacing(6)
@@ -1625,30 +1988,21 @@ class GeoPulseWindow(QMainWindow):
         act_row.addWidget(scholar_btn)
 
         act_row.addStretch()
+        if not self.study_mode:
+            dismiss_btn = QPushButton("Dismiss")
+            dismiss_btn.setObjectName("LinkBtn")
+            dismiss_btn.clicked.connect(lambda _, p=paper: self._dismiss_paper(p))
+            act_row.addWidget(dismiss_btn)
 
-        dismiss_btn = QPushButton("Dismiss")
-        dismiss_btn.setObjectName("LinkBtn")
-        dismiss_btn.clicked.connect(lambda _, p=paper: self._dismiss_paper(p))
-        act_row.addWidget(dismiss_btn)
-
-        lay.addLayout(act_row)
+        outer.addLayout(act_row)
         return card
 
     def _render_featured(self) -> None:
         self._clear_widget_layout(self.featured_lay)
         if not self._current_featured:
-            msg = QLabel(
-                "No articles matched your active Research Goals yet. Click Refresh or add a Research Goal above."
-            )
-            msg.setObjectName("AuthorsText")
-            msg.setWordWrap(True)
-            self.featured_lay.addWidget(msg)
             return
-
-        # Lead hero card
         self.featured_lay.addWidget(self._build_article_card(self._current_featured[0], variant="hero"))
 
-        # Up to 3 secondary feature cards in responsive grid
         secondary = self._current_featured[1:4]
         if secondary:
             grid_wrap = QWidget()
@@ -1667,40 +2021,67 @@ class GeoPulseWindow(QMainWindow):
     def _render_latest(self) -> None:
         self._clear_widget_layout(self.latest_lay)
         if not self._current_latest:
-            msg = QLabel("No articles match the current journal / time filters.")
+            msg = QLabel("No articles match the current view or study query.")
             msg.setObjectName("AuthorsText")
             msg.setWordWrap(True)
             self.latest_lay.addWidget(msg)
+        elif self.card_format == "grid":
+            cols = 3 if self.width() >= 1060 else (2 if self.width() >= 680 else 1)
+            grid_wrap = QWidget()
+            grid = QGridLayout(grid_wrap)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setSpacing(10)
+            for idx, p in enumerate(self._current_latest):
+                r, c = divmod(idx, cols)
+                grid.addWidget(self._build_article_card(p, variant="grid"), r, c)
+            for c in range(cols):
+                grid.setColumnStretch(c, 1)
+            self.latest_lay.addWidget(grid_wrap)
         else:
             for p in self._current_latest:
                 self.latest_lay.addWidget(self._build_article_card(p, variant="latest"))
 
-        remaining = max(0, self._latest_total - len(self._current_latest))
-        self.load_more_btn.setVisible(remaining > 0)
-        if remaining > 0:
-            self.load_more_btn.setText(f"Load {min(35, remaining)} more articles ({remaining} remaining)")
+        if self.study_mode:
+            self.load_more_btn.hide()
+        else:
+            remaining = max(0, self._latest_total - len(self._current_latest))
+            self.load_more_btn.setVisible(remaining > 0)
+            if remaining > 0:
+                self.load_more_btn.setText(f"Load {min(35, remaining)} more articles ({remaining} remaining)")
 
     def _open_paper_link(self, paper: dict[str, Any]) -> None:
         pref = (self.cfg.get("settings") or {}).get("preferred_browser") or "system"
         target = paper.get("url") or (f"https://doi.org/{paper['doi']}" if paper.get("doi") else "")
         if not target:
-            from urllib.parse import quote_plus
             target = f"https://scholar.google.com/scholar?q={quote_plus(paper.get('title') or '')}"
         open_url(target, preferred_browser=pref)
         if not paper.get("is_read"):
-            self.db.update_paper_flags(paper["canonical_id"], {"is_read": True})
-            self.refresh_view()
+            paper["is_read"] = True
+            if self.db.get_paper(paper["canonical_id"]):
+                self.db.update_paper_flags(paper["canonical_id"], {"is_read": True})
+            if not self.study_mode:
+                self.refresh_view()
 
     def _open_scholar(self, paper: dict[str, Any]) -> None:
-        from urllib.parse import quote_plus
         pref = (self.cfg.get("settings") or {}).get("preferred_browser") or "system"
         url = f"https://scholar.google.com/scholar?q={quote_plus(paper.get('title') or '')}"
         open_url(url, preferred_browser=pref)
 
     def _toggle_star(self, paper: dict[str, Any]) -> None:
         next_val = not bool(paper.get("is_starred"))
-        self.db.update_paper_flags(paper["canonical_id"], {"is_starred": next_val})
-        self.refresh_view()
+        paper["is_starred"] = next_val
+        if self.db.get_paper(paper["canonical_id"]):
+            self.db.update_paper_flags(paper["canonical_id"], {"is_starred": next_val})
+        elif next_val:
+            saved_copy = dict(paper)
+            saved_copy["is_starred"] = True
+            self.db.upsert_paper(saved_copy)
+        if self.study_mode:
+            self._render_current_sections()
+            data = self.db.get_featured_and_latest(days=0, limit=1)
+            self.saved_btn.setText(f"Saved ★ ({data['saved_count']})")
+        else:
+            self.refresh_view()
 
     def _dismiss_paper(self, paper: dict[str, Any]) -> None:
         self.db.update_paper_flags(paper["canonical_id"], {"is_dismissed": True})
@@ -1728,14 +2109,30 @@ class GeoPulseWindow(QMainWindow):
     def _export_saved_bibtex(self) -> None:
         bib = self.db.export_starred_bibtex()
         if not bib.strip():
-            QMessageBox.information(self, "GeoPulse", "No saved papers yet to export.")
+            QMessageBox.information(self, "ResearchPulse", "No saved papers yet to export.")
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export Saved Papers BibTeX", "geopulse_saved.bib", "BibTeX Files (*.bib)"
+            self, "Export Saved Papers BibTeX", "researchpulse_saved.bib", "BibTeX Files (*.bib)"
         )
         if path:
             Path(path).write_text(bib, encoding="utf-8")
             self.sync_status_lbl.setText(f"Exported BibTeX to {Path(path).name}")
+
+    def _open_appearance_dialog(self) -> None:
+        dlg = AppearanceDialog(self.cfg.get("settings") or {}, self)
+        dlg.appearance_changed.connect(self._on_appearance_changed)
+        dlg.exec_()
+
+    def _on_appearance_changed(self, updates: dict[str, Any]) -> None:
+        self.theme = updates["theme"]
+        self.card_format = updates["card_format"]
+        self.font_scale = updates["font_scale"]
+        self.color_style = updates["color_style"]
+        self.show_thumbnails = updates["show_thumbnails"]
+        self.config_manager.update_settings(updates)
+        self.cfg = self.config_manager.load_config()
+        self._apply_appearance()
+        self.refresh_view()
 
     def _open_manage_dialog(self) -> None:
         dlg = ManageDialog(self.config_manager, self)
@@ -1744,8 +2141,9 @@ class GeoPulseWindow(QMainWindow):
 
     def _on_config_managed(self, needs_sync: bool) -> None:
         self.cfg = self.config_manager.load_config()
+        self.field_scope = str((self.cfg.get("settings") or {}).get("field_scope") or "19")
         self._populate_journal_combo()
-        self._rebuild_goal_chips()
+        self._rebuild_keyword_chips()
         self.collector.rescore_all_papers()
         self.refresh_view()
         if needs_sync:
@@ -1753,15 +2151,15 @@ class GeoPulseWindow(QMainWindow):
 
 
 def run_desktop_app(start_minimized: bool = False, smoke_test: bool = False) -> int:
-    """Launch the native PyQt5 GeoPulse desktop application."""
+    """Launch the native PyQt5 ResearchPulse desktop application."""
     t0 = time.perf_counter()
-    app = QApplication(["GeoPulse"])
-    app.setApplicationName("GeoPulse")
-    app.setDesktopFileName("geopulse")
+    app = QApplication(["ResearchPulse"])
+    app.setApplicationName("ResearchPulse")
+    app.setDesktopFileName("researchpulse")
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
 
-    win = GeoPulseWindow(start_minimized=start_minimized or smoke_test)
+    win = ResearchPulseWindow(start_minimized=start_minimized or smoke_test)
     if smoke_test:
         win.show()
         app.processEvents()

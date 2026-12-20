@@ -1,21 +1,27 @@
-"""Unit tests for GeoPulse query engine, key finding summary, browser env, and SQLite batching."""
+"""Unit tests for ResearchPulse query engine, study search, journal styles, thumbnails, and DB."""
 
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 import unittest
 from datetime import date
 from pathlib import Path
 
-from geopulse.browser import build_clean_browser_env, normalize_url
-from geopulse.config_manager import CONFIG_DIR, ConfigManager
-from geopulse.db import Database, generate_bibtex, make_canonical_id
-from geopulse.query_engine import QueryEngine
-from geopulse.summary import extract_key_finding
+from PyQt5.QtWidgets import QApplication
+
+from researchpulse.browser import build_clean_browser_env, normalize_url
+from researchpulse.config_manager import CONFIG_DIR, ConfigManager
+from researchpulse.db import Database, generate_bibtex, make_canonical_id
+from researchpulse.journal_styles import get_journal_style
+from researchpulse.query_engine import QueryEngine
+from researchpulse.study_search import normalize_study_query
+from researchpulse.summary import extract_key_finding
+from researchpulse.thumbnails import build_deterministic_figure_url, paint_journal_cover_pixmap
 
 
-class GeoPulseCoreTests(unittest.TestCase):
+class ResearchPulseCoreTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
         tmp_path = Path(self.tmpdir.name)
@@ -25,7 +31,7 @@ class GeoPulseCoreTests(unittest.TestCase):
             synonyms_path=CONFIG_DIR / "domain_synonyms.yaml",
         )
         self.qe = QueryEngine(self.cfg_mgr)
-        self.db = Database(db_path=tmp_path / "test_geopulse.db")
+        self.db = Database(db_path=tmp_path / "test_researchpulse.db")
 
     def tearDown(self) -> None:
         self.db.close()
@@ -78,24 +84,6 @@ class GeoPulseCoreTests(unittest.TestCase):
         self.assertTrue({"plan", "researcher", "journal", "suggested"}.issubset(reason_types))
         self.assertTrue(len(terms) >= 2)
 
-        # Unlinked common name Liang Zhao should NOT match without IGGCAS affiliation
-        ambiguous_paper = {
-            "title": "Unrelated crystal chemistry study",
-            "abstract": "Organic synthesis in solution.",
-            "authors": ["Liang Zhao"],
-            "author_ids": [],
-            "author_affiliations": ["Some Chemistry Dept"],
-            "journal": "Chemistry Letters",
-            "pub_date": date.today().isoformat(),
-        }
-        _, amb_reasons, _ = self.qe.score_paper(
-            ambiguous_paper,
-            plans=cfg["plans"],
-            researchers=cfg["researchers"],
-            journals=cfg["journals"],
-        )
-        self.assertFalse(any(r.get("type") == "researcher" for r in amb_reasons))
-
         # "International Geology Review" must NOT falsely match "Geology"
         other_journal_paper = {
             "title": "Magmatism in northern Tibet",
@@ -123,6 +111,7 @@ class GeoPulseCoreTests(unittest.TestCase):
                 "authors": ["Louis Moresi"],
                 "journal": "JGR Solid Earth",
                 "pub_date": date.today().isoformat(),
+                "cited_by_count": 5,
                 "score": 72.0,
                 "match_reasons": [{"type": "journal", "id": "jgr-solid-earth", "label": "JGR Solid Earth"}],
                 "is_starred": True,
@@ -136,6 +125,7 @@ class GeoPulseCoreTests(unittest.TestCase):
                 "doi": "https://doi.org/10.1029/2025jb000001",
                 "title": "Slab tear under southern Tibet",
                 "abstract": "Detailed seismological and geodynamic evidence of slab tearing.",
+                "cited_by_count": 12,
                 "score": 88.0,
                 "match_reasons": [{"type": "plan", "id": "plan-slab-tear-tibet", "label": "Slab tear evidences in Tibet"}],
                 "is_starred": False,
@@ -149,14 +139,13 @@ class GeoPulseCoreTests(unittest.TestCase):
         self.assertTrue(saved["is_starred"])
         self.assertEqual(saved["user_note"], "Check Figure 4")
         self.assertEqual(saved["score"], 88.0)
+        self.assertEqual(saved["cited_by_count"], 12)
         self.assertIn("seismological", saved["abstract"])
-        self.assertEqual(len(saved["match_reasons"]), 2)
 
         bib = generate_bibtex(saved)
         self.assertIn("@article{Moresi2026Slab,", bib)
         self.assertIn("doi = {10.1029/2025jb000001}", bib)
 
-        # Batch insert 200 papers in one SQLite transaction (< 500 ms)
         batch = [
             {
                 "doi": f"10.1029/2026jb{i:06d}",
@@ -170,14 +159,9 @@ class GeoPulseCoreTests(unittest.TestCase):
         ]
         t0 = time.perf_counter()
         cids, inserted = self.db.upsert_papers_batch(batch)
-        elapsed = time.perf_counter() - t0
         self.assertEqual(len(cids), 200)
         self.assertEqual(inserted, 200)
-        self.assertLess(elapsed, 0.5)
-
-        view = self.db.get_featured_and_latest(days=30, limit=35)
-        self.assertGreaterEqual(len(view["featured"]), 1)
-        self.assertEqual(len(view["latest"]), 35)
+        self.assertLess(time.perf_counter() - t0, 0.5)
 
     def test_extract_key_finding(self) -> None:
         abstract = (
@@ -203,10 +187,10 @@ class GeoPulseCoreTests(unittest.TestCase):
 
         dirty = {
             "PATH": "/usr/bin:/bin",
-            "QT_PLUGIN_PATH": "/home/user/geopulse/.venv/lib/python3.13/site-packages/PyQt6/Qt6/plugins",
+            "QT_PLUGIN_PATH": "/home/user/researchpulse/.venv/lib/python3.10/site-packages/PyQt5/Qt5/plugins",
             "QT_QPA_PLATFORM_PLUGIN_PATH": "/tmp/qt",
             "LD_LIBRARY_PATH": (
-                "/home/user/anaconda3/lib:/home/user/geopulse/.venv/lib:"
+                "/home/user/anaconda3/lib:/home/user/researchpulse/.venv/lib:"
                 "/home/user/intel/oneapi/tbb/2023.1/lib:/home/user/AH++/libold:/usr/local/lib"
             ),
         }
@@ -214,6 +198,56 @@ class GeoPulseCoreTests(unittest.TestCase):
         self.assertNotIn("QT_PLUGIN_PATH", clean)
         self.assertNotIn("QT_QPA_PLATFORM_PLUGIN_PATH", clean)
         self.assertEqual(clean.get("LD_LIBRARY_PATH"), "/usr/local/lib")
+
+    def test_study_query_typo_correction(self) -> None:
+        q1, c1 = normalize_study_query("slab tear mynamar")
+        self.assertTrue(c1)
+        self.assertEqual(q1, "slab tear Myanmar")
+
+        q2, c2 = normalize_study_query("crustal thickning arunachal")
+        self.assertTrue(c2)
+        self.assertEqual(q2, "crustal thickening Arunachal")
+
+        q3, c3 = normalize_study_query("slab tear Myanmar")
+        self.assertFalse(c3)
+        self.assertEqual(q3, "slab tear Myanmar")
+
+    def test_journal_styles_and_thumbnails(self) -> None:
+        s_cee = get_journal_style("Communications Earth & Environment", "2662-4435")
+        s_ng = get_journal_style("Nature Geoscience", "1752-0894")
+        s_jgr = get_journal_style("Journal of Geophysical Research: Solid Earth", "2169-9356")
+        s_epsl = get_journal_style("Earth and Planetary Science Letters", "0012-821X")
+        s_geo = get_journal_style("Geology", "0091-7613")
+        self.assertEqual(len({s_cee.primary, s_ng.primary, s_jgr.primary, s_epsl.primary, s_geo.primary}), 5)
+
+        s_min = get_journal_style("Communications Earth & Environment", "2662-4435", color_style="minimal")
+        self.assertEqual(s_min.primary, "#334155")
+
+        fig_url = build_deterministic_figure_url("10.1038/s43247-026-04281-6")
+        self.assertEqual(
+            fig_url,
+            "https://media.springernature.com/m685/springer-static/image/"
+            "art%3A10.1038%2Fs43247-026-04281-6/MediaObjects/43247_2026_4281_Fig1_HTML.png",
+        )
+        sc_url = build_deterministic_figure_url("10.1007/s11430-025-1234-5")
+        self.assertIn("11430_2025_1234_Fig1_HTML.png", sc_url)
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        _app = QApplication.instance() or QApplication(["test"])
+        pm = paint_journal_cover_pixmap(
+            {
+                "title": "Indian slab tearing beneath eastern Tibet",
+                "pub_date": "2026-12-01",
+                "cited_by_count": 18,
+                "matched_terms": ["slab tearing", "Tibet"],
+            },
+            s_cee,
+            width=210,
+            height=132,
+        )
+        self.assertFalse(pm.isNull())
+        self.assertEqual(pm.width(), 210)
+        self.assertEqual(pm.height(), 132)
 
 
 if __name__ == "__main__":

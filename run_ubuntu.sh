@@ -11,4 +11,4 @@ if [[ ! -t 2 ]]; then
   exec 2>>"$REPO_DIR/data/desktop_error.log"
 fi
 
-exec "$REPO_DIR/.venv/bin/python" -m geopulse.main "$@"
+exec "$REPO_DIR/.venv/bin/python" -m researchpulse.main "$@"

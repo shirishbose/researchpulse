@@ -1,4 +1,4 @@
-"""SQLite persistence, deduplication, and BibTeX export for GeoPulse."""
+"""SQLite persistence, deduplication, and BibTeX export for ResearchPulse."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 
 from .config_manager import DATA_DIR
 
-DEFAULT_DB_PATH = DATA_DIR / "geopulse.db"
+DEFAULT_DB_PATH = DATA_DIR / "researchpulse.db"
 
 
 def utc_now_iso() -> str:
@@ -136,6 +136,8 @@ class Database:
                     pub_date TEXT DEFAULT '',
                     url TEXT DEFAULT '',
                     abstract TEXT DEFAULT '',
+                    image_url TEXT DEFAULT '',
+                    cited_by_count INTEGER DEFAULT 0,
                     score REAL DEFAULT 0,
                     match_reasons_json TEXT DEFAULT '[]',
                     matched_terms_json TEXT DEFAULT '[]',
@@ -169,6 +171,16 @@ class Database:
                 );
                 """
             )
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(papers)").fetchall()
+            }
+            if "image_url" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN image_url TEXT DEFAULT '';")
+            if "cited_by_count" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN cited_by_count INTEGER DEFAULT 0;")
+            # Purge any stray OUP IWC entries from legacy GJI RSS URL
+            self._conn.execute("DELETE FROM papers WHERE url LIKE '%academic.oup.com/iwc/%';")
             self._conn.commit()
 
     def close(self) -> None:
@@ -190,6 +202,8 @@ class Database:
             "pub_date": row["pub_date"] or "",
             "url": row["url"] or "",
             "abstract": row["abstract"] or "",
+            "image_url": row["image_url"] or "",
+            "cited_by_count": int(row["cited_by_count"] or 0),
             "score": float(row["score"] or 0.0),
             "match_reasons": json.loads(row["match_reasons_json"] or "[]"),
             "matched_terms": json.loads(row["matched_terms_json"] or "[]"),
@@ -244,11 +258,11 @@ class Database:
                             INSERT INTO papers (
                                 canonical_id, doi, openalex_id, title,
                                 authors_json, author_ids_json, author_affiliations_json,
-                                journal, issn, pub_date, url, abstract,
+                                journal, issn, pub_date, url, abstract, image_url, cited_by_count,
                                 score, match_reasons_json, matched_terms_json, llm_note,
                                 is_starred, is_dismissed, is_read, is_manual, user_note, notified,
                                 first_seen_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 cid,
@@ -263,6 +277,8 @@ class Database:
                                 paper.get("pub_date") or "",
                                 paper.get("url") or (f"https://doi.org/{doi}" if doi else ""),
                                 paper.get("abstract") or "",
+                                paper.get("image_url") or "",
+                                int(paper.get("cited_by_count") or 0),
                                 float(paper.get("score") or 0.0),
                                 json.dumps(paper.get("match_reasons") or []),
                                 json.dumps(paper.get("matched_terms") or []),
@@ -292,6 +308,8 @@ class Database:
                             "pub_date": paper.get("pub_date") or "",
                             "url": paper.get("url") or (f"https://doi.org/{doi}" if doi else ""),
                             "abstract": paper.get("abstract") or "",
+                            "image_url": paper.get("image_url") or "",
+                            "cited_by_count": int(paper.get("cited_by_count") or 0),
                             "score": float(paper.get("score") or 0.0),
                             "match_reasons_json": json.dumps(paper.get("match_reasons") or []),
                             "matched_terms_json": json.dumps(paper.get("matched_terms") or []),
@@ -337,6 +355,8 @@ class Database:
                         best_date = paper["pub_date"]
                     best_url = existing["url"] or paper.get("url") or (f"https://doi.org/{doi}" if doi else "")
                     best_oal = existing["openalex_id"] or paper.get("openalex_id") or ""
+                    best_image = existing["image_url"] or paper.get("image_url") or ""
+                    best_cites = max(existing["cited_by_count"], int(paper.get("cited_by_count") or 0))
                     best_score = max(existing["score"], float(paper.get("score") or 0.0))
 
                     is_starred = 1 if (existing["is_starred"] or paper.get("is_starred")) else 0
@@ -349,7 +369,8 @@ class Database:
                         UPDATE papers SET
                             doi = ?, openalex_id = ?, authors_json = ?, author_ids_json = ?,
                             author_affiliations_json = ?, journal = ?, issn = ?, pub_date = ?,
-                            url = ?, abstract = ?, score = ?, match_reasons_json = ?,
+                            url = ?, abstract = ?, image_url = ?, cited_by_count = ?,
+                            score = ?, match_reasons_json = ?,
                             matched_terms_json = ?, llm_note = ?, is_starred = ?, is_manual = ?,
                             user_note = ?, updated_at = ?
                         WHERE canonical_id = ?
@@ -365,6 +386,8 @@ class Database:
                             best_date,
                             best_url,
                             best_abstract,
+                            best_image,
+                            best_cites,
                             best_score,
                             json.dumps(merged_reasons),
                             json.dumps(merged_terms),
@@ -388,6 +411,8 @@ class Database:
                         "pub_date": best_date,
                         "url": best_url,
                         "abstract": best_abstract,
+                        "image_url": best_image,
+                        "cited_by_count": best_cites,
                         "score": best_score,
                         "match_reasons_json": json.dumps(merged_reasons),
                         "matched_terms_json": json.dumps(merged_terms),
@@ -458,6 +483,16 @@ class Database:
                 f"UPDATE papers SET {', '.join(sets)} WHERE canonical_id = ?",
                 params,
             )
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(papers)").fetchall()
+            }
+            if "image_url" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN image_url TEXT DEFAULT '';")
+            if "cited_by_count" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN cited_by_count INTEGER DEFAULT 0;")
+            # Purge any stray OUP IWC entries from legacy GJI RSS URL
+            self._conn.execute("DELETE FROM papers WHERE url LIKE '%academic.oup.com/iwc/%';")
             self._conn.commit()
             return self.get_paper(canonical_id)
 
@@ -466,6 +501,16 @@ class Database:
             cur = self._conn.execute(
                 "DELETE FROM papers WHERE canonical_id = ?", (canonical_id,)
             )
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(papers)").fetchall()
+            }
+            if "image_url" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN image_url TEXT DEFAULT '';")
+            if "cited_by_count" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN cited_by_count INTEGER DEFAULT 0;")
+            # Purge any stray OUP IWC entries from legacy GJI RSS URL
+            self._conn.execute("DELETE FROM papers WHERE url LIKE '%academic.oup.com/iwc/%';")
             self._conn.commit()
             return cur.rowcount > 0
 
@@ -627,6 +672,16 @@ class Database:
                 f"UPDATE papers SET notified = 1, updated_at = ? WHERE canonical_id IN ({placeholders})",
                 [now, *canonical_ids],
             )
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(papers)").fetchall()
+            }
+            if "image_url" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN image_url TEXT DEFAULT '';")
+            if "cited_by_count" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN cited_by_count INTEGER DEFAULT 0;")
+            # Purge any stray OUP IWC entries from legacy GJI RSS URL
+            self._conn.execute("DELETE FROM papers WHERE url LIKE '%academic.oup.com/iwc/%';")
             self._conn.commit()
 
     def log_sync(self, scope: str, fetched_count: int, new_count: int, errors: list[str]) -> None:
@@ -638,6 +693,16 @@ class Database:
                 """,
                 (utc_now_iso(), scope, fetched_count, new_count, json.dumps(errors)),
             )
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(papers)").fetchall()
+            }
+            if "image_url" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN image_url TEXT DEFAULT '';")
+            if "cited_by_count" not in cols:
+                self._conn.execute("ALTER TABLE papers ADD COLUMN cited_by_count INTEGER DEFAULT 0;")
+            # Purge any stray OUP IWC entries from legacy GJI RSS URL
+            self._conn.execute("DELETE FROM papers WHERE url LIKE '%academic.oup.com/iwc/%';")
             self._conn.commit()
 
     def get_last_sync(self) -> dict[str, Any] | None:

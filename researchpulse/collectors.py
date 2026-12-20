@@ -18,9 +18,10 @@ from .db import Database, canonicalize_doi, make_canonical_id
 from .llm_triage import triage_top_papers
 from .notifier import send_desktop_notification
 from .query_engine import QueryEngine, sanitize_openalex_query
+from .thumbnails import build_deterministic_figure_url, extract_rss_image_url
 
-USER_AGENT = "GeoPulse/0.1 (mailto:geopulse-research@users.noreply.github.com)"
-BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) GeoPulse/0.1"
+USER_AGENT = "ResearchPulse/1.0 (mailto:researchpulse@users.noreply.github.com)"
+BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) ResearchPulse/1.0"
 DOI_RE = re.compile(r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+")
 ARXIV_RE = re.compile(r"arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)", re.IGNORECASE)
 
@@ -151,6 +152,8 @@ def parse_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
     related_works = [
         rw.split("/")[-1] for rw in (work.get("related_works") or []) if rw
     ]
+    cited_by_count = int(work.get("cited_by_count") or 0)
+    image_url = build_deterministic_figure_url(doi, url)
 
     return {
         "canonical_id": make_canonical_id(doi, title),
@@ -165,6 +168,8 @@ def parse_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
         "pub_date": pub_date,
         "url": url,
         "abstract": abstract,
+        "image_url": image_url,
+        "cited_by_count": cited_by_count,
         "related_works": related_works,
         "match_reasons": [],
     }
@@ -201,6 +206,8 @@ def parse_crossref_work(item: dict[str, Any]) -> dict[str, Any]:
 
     abstract = clean_html(item.get("abstract") or "")
     url = item.get("URL") or (f"https://doi.org/{doi}" if doi else "")
+    cited_by_count = int(item.get("is-referenced-by-count") or 0)
+    image_url = build_deterministic_figure_url(doi, url)
 
     return {
         "canonical_id": make_canonical_id(doi, title),
@@ -215,6 +222,8 @@ def parse_crossref_work(item: dict[str, Any]) -> dict[str, Any]:
         "pub_date": pub_date,
         "url": url,
         "abstract": abstract,
+        "image_url": image_url,
+        "cited_by_count": cited_by_count,
         "related_works": [],
         "match_reasons": [],
     }
@@ -269,6 +278,13 @@ class CollectorService:
                 return None
         return None
 
+    @staticmethod
+    def _field_filter_prefix(cfg: dict[str, Any]) -> str:
+        scope = str((cfg.get("settings") or {}).get("field_scope") or "19").strip().lower()
+        if scope and scope != "all" and scope.isdigit():
+            return f"primary_topic.field.id:{scope},"
+        return ""
+
     async def _fetch_single_journal(
         self,
         client: httpx.AsyncClient,
@@ -289,9 +305,12 @@ class CollectorService:
                     if not title:
                         continue
                     link = (entry.get("link") or "").strip()
-                    raw_summary = clean_html(
+                    raw_desc = str(
                         entry.get("summary") or entry.get("description") or ""
                     )
+                    if not raw_desc and entry.get("content"):
+                        raw_desc = str((entry["content"][0] or {}).get("value") or "")
+                    raw_summary = clean_html(raw_desc)
                     rss_authors = _parse_rss_authors(entry)
                     summary, rss_authors = _clean_rss_summary_and_authors(raw_summary, rss_authors)
                     doi = (
@@ -301,6 +320,7 @@ class CollectorService:
                         or extract_doi(str(entry.get("id") or ""))
                         or extract_doi(raw_summary)
                     )
+                    img_url = extract_rss_image_url(entry, raw_desc) or build_deterministic_figure_url(doi, link)
                     papers.append(
                         {
                             "canonical_id": make_canonical_id(doi, title),
@@ -315,6 +335,8 @@ class CollectorService:
                             "pub_date": _parse_rss_date(entry),
                             "url": link or (f"https://doi.org/{doi}" if doi else ""),
                             "abstract": summary,
+                            "image_url": img_url,
+                            "cited_by_count": 0,
                             "related_works": [],
                             "match_reasons": [],
                         }
@@ -348,6 +370,7 @@ class CollectorService:
         self,
         client: httpx.AsyncClient,
         plan: dict[str, Any],
+        field_prefix: str = "primary_topic.field.id:19,",
     ) -> tuple[list[dict[str, Any]], str | None]:
         compiled = self.query_engine.compile_plan(
             plan_title=plan.get("title") or "",
@@ -360,12 +383,12 @@ class CollectorService:
 
         oal_recent_url = (
             "https://api.openalex.org/works"
-            f"?filter=primary_topic.field.id:19,type:article|preprint,title_and_abstract.search:{q_encoded}"
+            f"?filter={field_prefix}type:article|preprint,title_and_abstract.search:{q_encoded}"
             "&sort=publication_date:desc&per-page=25"
         )
         oal_rel_url = (
             "https://api.openalex.org/works"
-            f"?filter=primary_topic.field.id:19,type:article|preprint,from_publication_date:{since_year}-01-01,"
+            f"?filter={field_prefix}type:article|preprint,from_publication_date:{since_year}-01-01,"
             f"title_and_abstract.search:{q_encoded}"
             "&sort=relevance_score:desc&per-page=15"
         )
@@ -411,6 +434,7 @@ class CollectorService:
         self,
         client: httpx.AsyncClient,
         res: dict[str, Any],
+        field_prefix: str = "primary_topic.field.id:19,",
     ) -> tuple[list[dict[str, Any]], str | None]:
         res_id = res.get("id") or ""
         name = (res.get("name") or "").strip()
@@ -424,8 +448,8 @@ class CollectorService:
         if oal_ids:
             ids_filter = "|".join(oal_ids)
             filt = f"authorships.author.id:{ids_filter}"
-            if earth_only:
-                filt = f"primary_topic.field.id:19,{filt}"
+            if earth_only and field_prefix:
+                filt = f"{field_prefix}{filt}"
             url = f"https://api.openalex.org/works?filter={filt}&sort=publication_date:desc&per-page=20"
             data = await self._get_json(client, url)
             if data:
@@ -438,7 +462,7 @@ class CollectorService:
                         papers.append(p)
         elif name:
             safe_name = sanitize_openalex_query(name)
-            filt = f"primary_topic.field.id:19,raw_author_name.search:{quote(safe_name, safe='')}"
+            filt = f"{field_prefix}raw_author_name.search:{quote(safe_name, safe='')}"
             url = f"https://api.openalex.org/works?filter={filt}&sort=publication_date:desc&per-page=25"
             data = await self._get_json(client, url)
             if data:
@@ -572,9 +596,10 @@ class CollectorService:
         if top_related_ids:
             since_year = max(2020, date.today().year - 2)
             ids_str = "|".join(top_related_ids)
+            field_prefix = self._field_filter_prefix(cfg)
             url = (
                 "https://api.openalex.org/works"
-                f"?filter=openalex:{ids_str},primary_topic.field.id:19,"
+                f"?filter=openalex:{ids_str},{field_prefix}"
                 f"from_publication_date:{since_year}-01-01&per-page=25"
             )
             data = await self._get_json(client, url)
@@ -654,6 +679,8 @@ class CollectorService:
         errors: list[str] = []
         extra_related: list[str] = []
 
+        field_prefix = self._field_filter_prefix(cfg)
+
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
             tasks: list[asyncio.Future[Any]] = []
             if scope in ("all", "journals", "rss"):
@@ -663,10 +690,10 @@ class CollectorService:
                     tasks.append(self._fetch_single_journal(client, j))
             if scope in ("all", "plans"):
                 for p in plans:
-                    tasks.append(self._fetch_single_plan(client, p))
+                    tasks.append(self._fetch_single_plan(client, p, field_prefix=field_prefix))
             if scope in ("all", "researchers"):
                 for r in researchers:
-                    tasks.append(self._fetch_single_researcher(client, r))
+                    tasks.append(self._fetch_single_researcher(client, r, field_prefix=field_prefix))
 
             if tasks:
                 results = await asyncio.gather(*tasks, return_exceptions=True)
