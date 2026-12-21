@@ -18,7 +18,7 @@ from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPi
 
 from .config_manager import DATA_DIR
 from .journal_styles import JournalStyle
-from .openalex import note_response, with_key
+from .openalex import is_enabled as openalex_is_enabled, note_response, recently_rate_limited, with_key
 
 THUMB_DIR = DATA_DIR / "thumbnails"
 BAD_IMAGE_RE = re.compile(
@@ -133,11 +133,13 @@ def _elsevier_pii(client: httpx.Client, paper: dict[str, Any]) -> str:
 
 def _oa_pdf_urls(client: httpx.Client, paper: dict[str, Any]) -> list[str]:
     """Open-access PDF locations (publisher OA or preprints) for a DOI via OpenAlex."""
+    if not openalex_is_enabled() or recently_rate_limited(window=60.0):
+        return []
     doi = (paper.get("doi") or "").strip()
     if not doi:
         return []
     try:
-        r = client.get(with_key(f"https://api.openalex.org/works/https://doi.org/{doi}"))
+        r = client.get(with_key(f"https://api.openalex.org/works/https://doi.org/{doi}"), timeout=4.0)
         note_response(r.status_code)
         if r.status_code != 200:
             return []
@@ -149,22 +151,22 @@ def _oa_pdf_urls(client: httpx.Client, paper: dict[str, Any]) -> list[str]:
         pdf = (loc or {}).get("pdf_url") or ""
         if pdf and pdf not in urls:
             urls.append(pdf)
-    return urls[:3]
+    return urls[:2]
 
 
 def _figure_from_pdf(client: httpx.Client, pdf_url: str, dest: Path) -> Path | None:
-    """Download an open-access PDF and keep its largest embedded figure from the first pages."""
+    """Download an open-access PDF (capped at 5 MB) and keep its largest embedded figure."""
     pdfimages = shutil.which("pdfimages")
     if not pdfimages:
         return None
     try:
-        with client.stream("GET", pdf_url, timeout=14.0) as resp:
+        with client.stream("GET", pdf_url, timeout=7.0) as resp:
             if resp.status_code != 200:
                 return None
             buf = bytearray()
             for chunk in resp.iter_bytes():
                 buf.extend(chunk)
-                if len(buf) > 18 * 1024 * 1024:
+                if len(buf) > 5 * 1024 * 1024:
                     return None
         if bytes(buf[:4]) != b"%PDF":
             return None
@@ -176,9 +178,9 @@ def _figure_from_pdf(client: httpx.Client, pdf_url: str, dest: Path) -> Path | N
         pdf_path.write_bytes(bytes(buf))
         try:
             subprocess.run(
-                [pdfimages, "-png", "-f", "1", "-l", "7", str(pdf_path), str(Path(td) / "img")],
+                [pdfimages, "-png", "-f", "1", "-l", "5", str(pdf_path), str(Path(td) / "img")],
                 check=False,
-                timeout=25,
+                timeout=10,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -200,11 +202,11 @@ def _figure_from_pdf(client: httpx.Client, pdf_url: str, dest: Path) -> Path | N
     return None
 
 
-def fetch_and_cache_thumbnail(paper: dict[str, Any]) -> Path | None:
+def fetch_and_cache_thumbnail(paper: dict[str, Any], allow_pdf: bool = True) -> Path | None:
     """Find and cache a figure for a paper (call only from a background thread).
 
     Order: known image URL -> Elsevier CDN -> SpringerNature CDN -> arXiv HTML -> og:image
-    -> figure from an open-access PDF.
+    -> figure from an open-access PDF (when allow_pdf=True).
     """
     cid = paper.get("canonical_id") or ""
     if not cid:
@@ -230,7 +232,7 @@ def fetch_and_cache_thumbnail(paper: dict[str, Any]) -> Path | None:
         return None
 
     try:
-        with httpx.Client(timeout=7.0, follow_redirects=True, headers=headers) as client:
+        with httpx.Client(timeout=4.0, follow_redirects=True, headers=headers) as client:
             # 1. Image URL already known (RSS TOC image or SpringerNature figure)
             known = (paper.get("image_url") or "").strip() or build_deterministic_figure_url(doi, paper_url)
             if known:
@@ -295,11 +297,12 @@ def fetch_and_cache_thumbnail(paper: dict[str, Any]) -> Path | None:
                 except Exception:
                     pass
 
-            # 5. Figure from any open-access PDF (publisher OA or preprint copy)
-            for pdf_url in _oa_pdf_urls(client, paper):
-                saved = _figure_from_pdf(client, pdf_url, dest)
-                if saved:
-                    return saved
+            # 5. Figure from any open-access PDF (top cards only, skipped when OpenAlex disabled/rate-limited)
+            if allow_pdf:
+                for pdf_url in _oa_pdf_urls(client, paper):
+                    saved = _figure_from_pdf(client, pdf_url, dest)
+                    if saved:
+                        return saved
     except Exception:
         pass
 

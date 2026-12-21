@@ -12,6 +12,7 @@ from pathlib import Path
 from PyQt5.QtWidgets import QApplication
 
 from researchpulse.browser import build_clean_browser_env, normalize_url
+from researchpulse.collectors import deduplicate_papers, is_acceptable_manuscript
 from researchpulse.config_manager import CONFIG_DIR, ConfigManager
 from researchpulse.db import Database, generate_bibtex, make_canonical_id
 from researchpulse.journal_styles import get_journal_style
@@ -289,6 +290,57 @@ class ResearchPulseCoreTests(unittest.TestCase):
             top_k=3,
         )
         self.assertTrue(any("mantle convection" in r for r in related))
+
+    def test_manuscript_filtering_and_deduplication(self) -> None:
+        self.assertTrue(
+            is_acceptable_manuscript(
+                {"title": "Thermochemical mantle convection", "doc_type": "journal-article", "journal": "EPSL"}
+            )
+        )
+        self.assertTrue(
+            is_acceptable_manuscript(
+                {"title": "Crustal attenuation review", "doc_type": "book-chapter", "journal": "Treatise on Geophysics"}
+            )
+        )
+        self.assertFalse(
+            is_acceptable_manuscript(
+                {"title": "Supporting Information for Slab Tearing in Tibet", "doc_type": "component", "journal": "JGR"}
+            )
+        )
+        self.assertFalse(
+            is_acceptable_manuscript(
+                {"title": "Supplementary material S1", "doc_type": "journal-article", "journal": "EPSL"}
+            )
+        )
+        self.assertFalse(
+            is_acceptable_manuscript(
+                {"title": "Slab tear in Tibet", "doc_type": "article", "journal": "EGU General Assembly Conference Abstracts"}
+            )
+        )
+
+        dupes = [
+            {
+                "canonical_id": "doi:10.31223/x5abc",
+                "doi": "10.31223/x5abc",
+                "doc_type": "preprint",
+                "title": "Thermochemical convection beneath cratons",
+                "journal": "EarthArXiv",
+                "cited_by_count": 1,
+                "abstract": "Preprint abstract.",
+            },
+            {
+                "canonical_id": "doi:10.1016/j.epsl.2025.01.001",
+                "doi": "10.1016/j.epsl.2025.01.001",
+                "doc_type": "journal-article",
+                "title": "Thermochemical convection beneath cratons.",
+                "journal": "Earth and Planetary Science Letters",
+                "cited_by_count": 14,
+                "abstract": "Published abstract.",
+            },
+        ]
+        deduped = deduplicate_papers(dupes)
+        self.assertEqual(len(deduped), 1)
+        self.assertEqual(deduped[0]["doi"], "10.1016/j.epsl.2025.01.001")
 
     def test_journal_styles_and_thumbnails(self) -> None:
         s_cee = get_journal_style("Communications Earth & Environment", "2662-4435")

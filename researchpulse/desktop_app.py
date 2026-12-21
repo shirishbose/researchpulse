@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import math
 import time
 from datetime import datetime, timezone
@@ -546,7 +547,7 @@ class AITestWorker(QThread):
 
 
 class ThumbnailWorker(QThread):
-    """Background worker that downloads Figure 1 / graphical abstracts cleanly."""
+    """Background worker that downloads Figure 1 / graphical abstracts in parallel."""
 
     thumbnail_ready = pyqtSignal(str, str)
 
@@ -555,15 +556,27 @@ class ThumbnailWorker(QThread):
         self.papers = papers
 
     def run(self) -> None:
-        for p in self.papers:
+        def _fetch_one(idx_paper: tuple[int, dict[str, Any]]) -> tuple[str, str]:
+            idx, p = idx_paper
             if self.isInterruptionRequested():
-                return
+                return "", ""
             cid = p.get("canonical_id") or ""
             if not cid:
-                continue
-            path = fetch_and_cache_thumbnail(p)
-            if path and not self.isInterruptionRequested():
-                self.thumbnail_ready.emit(cid, str(path))
+                return "", ""
+            path = fetch_and_cache_thumbnail(p, allow_pdf=(idx < 6))
+            return (cid, str(path)) if path else ("", "")
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [pool.submit(_fetch_one, (i, p)) for i, p in enumerate(self.papers)]
+            for fut in as_completed(futures):
+                if self.isInterruptionRequested():
+                    return
+                try:
+                    cid, path_str = fut.result()
+                    if cid and path_str:
+                        self.thumbnail_ready.emit(cid, path_str)
+                except Exception:
+                    continue
 
 
 class ManualAddWorker(QThread):
@@ -1369,6 +1382,9 @@ class ResearchPulseWindow(QMainWindow):
         self._sync_worker: SyncWorker | None = None
         self._study_worker: StudySearchWorker | None = None
         self._thumb_worker: ThumbnailWorker | None = None
+        self._retired_thumb_workers: list[ThumbnailWorker] = []
+        self._hot_reading_cache: list[str] | None = None
+        self._vocab_cache: set[str] | None = None
         self._thumb_labels: dict[str, tuple[ClickableWidgetLabel, int, int]] = {}
         self._current_featured: list[dict[str, Any]] = []
         self._current_latest: list[dict[str, Any]] = []
@@ -1829,13 +1845,16 @@ class ResearchPulseWindow(QMainWindow):
             btn.clicked.connect(lambda _, k=kw: self.start_study_search(k))
             self.keywords_flow.addWidget(btn)
 
-        # Auto-inferred "Hot Reading" chips from local zero-API behavioral history
-        hot_topics = LocalInterestAI.infer_hot_reading(
-            self.db.get_recent_activity(limit=150),
-            top_k=4,
-            exclude={k.lower() for k in pinned_kws},
-        )
-        for topic in hot_topics:
+        # Auto-inferred "Hot Reading" chips from local zero-API behavioral history (cached in memory)
+        if self._hot_reading_cache is None:
+            self._hot_reading_cache = LocalInterestAI.infer_hot_reading(
+                self.db.get_recent_activity(limit=120),
+                top_k=4,
+                exclude={k.lower() for k in pinned_kws},
+            )
+        for topic in self._hot_reading_cache:
+            if topic.lower() in {k.lower() for k in pinned_kws}:
+                continue
             btn = QPushButton(f"🔥 {topic}")
             btn.setObjectName("KeywordChip")
             btn.setToolTip("Hot Reading — inferred locally from your recent searches & reading")
@@ -1862,6 +1881,7 @@ class ResearchPulseWindow(QMainWindow):
         self.study_input.setText(q)
         if page == 1:
             self.db.log_activity("search", query_text=q)
+            self._hot_reading_cache = None
         self._rebuild_keyword_chips()
 
         self.study_btn.setEnabled(False)
@@ -1876,7 +1896,9 @@ class ResearchPulseWindow(QMainWindow):
 
         scope_choice = self.study_scope_combo.currentData()
         eff_scope = self.field_scope if scope_choice == "field" else "all"
-        extra_vocab = self.db.get_vocabulary_terms(limit=1200)
+        if self._vocab_cache is None:
+            self._vocab_cache = self.db.get_vocabulary_terms(limit=1000)
+        extra_vocab = self._vocab_cache
         self._study_worker = StudySearchWorker(
             q, self.study_sort, eff_scope, page=page, page_size=self.page_size, extra_vocab=extra_vocab
         )
@@ -2076,7 +2098,8 @@ class ResearchPulseWindow(QMainWindow):
             return
         if self._thumb_worker and self._thumb_worker.isRunning():
             self._thumb_worker.requestInterruption()
-            self._thumb_worker.wait(250)
+            self._retired_thumb_workers = [w for w in self._retired_thumb_workers if w.isRunning()]
+            self._retired_thumb_workers.append(self._thumb_worker)
 
         need_fetch: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -2089,7 +2112,7 @@ class ResearchPulseWindow(QMainWindow):
             cp = cache_path_for_paper(cid)
             if not cp.exists():
                 need_fetch.append(p)
-            if len(need_fetch) >= 40:
+            if len(need_fetch) >= 24:
                 break
 
         if need_fetch:
@@ -2286,6 +2309,7 @@ class ResearchPulseWindow(QMainWindow):
             paper_id=paper.get("canonical_id") or "",
             text_blob=f"{paper.get('title') or ''} {(paper.get('abstract') or '')[:350]}",
         )
+        self._hot_reading_cache = None
         if not paper.get("is_read"):
             paper["is_read"] = True
             if self.db.get_paper(paper["canonical_id"]):
@@ -2308,6 +2332,7 @@ class ResearchPulseWindow(QMainWindow):
                 paper_id=paper.get("canonical_id") or "",
                 text_blob=f"{paper.get('title') or ''} {(paper.get('abstract') or '')[:350]}",
             )
+            self._hot_reading_cache = None
         if self.db.get_paper(paper["canonical_id"]):
             self.db.update_paper_flags(paper["canonical_id"], {"is_starred": next_val})
         elif next_val:

@@ -11,7 +11,16 @@ from urllib.parse import quote, quote_plus
 
 import httpx
 
-from .collectors import USER_AGENT, parse_crossref_work, parse_openalex_work
+from .collectors import (
+    ALLOWED_CROSSREF_TYPE_FILTERS,
+    ALLOWED_OPENALEX_TYPES,
+    USER_AGENT,
+    deduplicate_papers,
+    is_acceptable_manuscript,
+    is_preprint_paper,
+    parse_crossref_work,
+    parse_openalex_work,
+)
 from .openalex import (
     BUDGET_MESSAGE,
     is_enabled as openalex_is_enabled,
@@ -202,38 +211,40 @@ async def _run_plain_study_search(
 
     # Handle domain-specific shorthand like standalone "LgQ" cleanly
     use_boolean_filter = effective_query.lower() in {"lgq", "lg q", "qlg"}
+    fetch_n = min(50, page_size + 12)  # Over-fetch slightly so filtering/dedup still fills a full page
     if use_boolean_filter and query_engine is not None:
         compiled = query_engine.compile_plan(effective_query)
         q_bool = quote(sanitize_openalex_query(compiled.openalex_boolean), safe="")
         oal_url = (
             "https://api.openalex.org/works"
-            f"?filter={field_filter}type:article|preprint,title_and_abstract.search:{q_bool}"
-            f"&sort={oal_sort}&per-page={page_size}&page={page}"
+            f"?filter={field_filter}type:{ALLOWED_OPENALEX_TYPES},title_and_abstract.search:{q_bool}"
+            f"&sort={oal_sort}&per-page={fetch_n}&page={page}"
         )
     else:
         oal_url = (
             "https://api.openalex.org/works"
             f"?search={quote(effective_query, safe='')}"
-            f"&filter={field_filter}type:article|preprint"
-            f"&sort={oal_sort}&per-page={page_size}&page={page}"
+            f"&filter={field_filter}type:{ALLOWED_OPENALEX_TYPES}"
+            f"&sort={oal_sort}&per-page={fetch_n}&page={page}"
         )
 
     cr_sort = "published" if sort == "newest" else ("is-referenced-by-count" if sort == "cited" else "relevance")
     cr_offset = (page - 1) * page_size
+    cr_type_filter = ",".join(ALLOWED_CROSSREF_TYPE_FILTERS)
     cr_url = (
         "https://api.crossref.org/works"
         f"?query.bibliographic={quote(effective_query, safe='')}"
-        f"&sort={cr_sort}&order=desc&rows={page_size}&offset={cr_offset}"
+        f"&filter={cr_type_filter}"
+        f"&sort={cr_sort}&order=desc&rows={fetch_n}&offset={cr_offset}"
     )
 
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-    papers_by_id: dict[str, dict[str, Any]] = {}
-    ordered_ids: list[str] = []
+    collected: list[dict[str, Any]] = []
     oal_total = 0
     cr_total = 0
 
-    use_oal = openalex_is_enabled()
-    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
+    use_oal = openalex_is_enabled() and not recently_rate_limited(window=45.0)
+    async with httpx.AsyncClient(timeout=7.5, follow_redirects=True, headers=headers) as client:
         if use_oal:
             oal_resp, cr_resp = await asyncio.gather(
                 client.get(with_key(oal_url)),
@@ -260,7 +271,7 @@ async def _run_plain_study_search(
             fallback_url = (
                 "https://api.openalex.org/works"
                 f"?search={quote(effective_query, safe='')}"
-                f"&filter=type:article|preprint&sort={oal_sort}&per-page={page_size}&page={page}"
+                f"&filter=type:{ALLOWED_OPENALEX_TYPES}&sort={oal_sort}&per-page={fetch_n}&page={page}"
             )
             try:
                 fb_resp = await client.get(with_key(fallback_url))
@@ -273,14 +284,11 @@ async def _run_plain_study_search(
 
         for w in oal_results:
             p = parse_openalex_work(w)
-            if p["title"]:
-                cid = p["canonical_id"]
-                if cid not in papers_by_id:
-                    papers_by_id[cid] = p
-                    ordered_ids.append(cid)
+            if is_acceptable_manuscript(p):
+                collected.append(p)
 
-        # Merge Crossref hits when OpenAlex results are sparse or rate-limited
-        if len(ordered_ids) < page_size and not isinstance(cr_resp, Exception) and cr_resp.status_code == 200:
+        # Merge Crossref hits when OpenAlex results are sparse or disabled/rate-limited
+        if len(collected) < page_size and not isinstance(cr_resp, Exception) and cr_resp.status_code == 200:
             cr_msg = cr_resp.json().get("message") or {}
             cr_total = int(cr_msg.get("total-results") or 0)
             q_tokens = [
@@ -288,22 +296,29 @@ async def _run_plain_study_search(
             ]
             for item in cr_msg.get("items") or []:
                 p = parse_crossref_work(item)
-                if not p["title"]:
+                if not is_acceptable_manuscript(p):
                     continue
                 hay = f"{p['title']} {p['abstract']}".lower()
                 if q_tokens and not any(t in hay for t in q_tokens):
                     continue
-                cid = p["canonical_id"]
-                if cid not in papers_by_id:
-                    papers_by_id[cid] = p
-                    ordered_ids.append(cid)
+                collected.append(p)
+
+    # Strict title + DOI deduplication (prefers published manuscripts over preprints)
+    deduped = deduplicate_papers(collected)
+    if sort == "relevance":
+        # Lightly prioritize published manuscripts/reviews/chapters over preprints while preserving rank order
+        deduped = sorted(
+            enumerate(deduped),
+            key=lambda pair: (1 if is_preprint_paper(pair[1]) else 0, pair[0]),
+        )
+        deduped = [p for _i, p in deduped]
 
     terms = [t.lower() for t in TOKEN_WORD_RE.findall(effective_query) if len(t) >= 2]
     if query_engine is not None:
         compiled = query_engine.compile_plan(effective_query)
         terms = list(dict.fromkeys(terms + compiled.anchor_terms))
 
-    items = [papers_by_id[cid] for cid in ordered_ids[:page_size]]
+    items = deduped[:page_size]
     for idx, p in enumerate(items):
         p["matched_terms"] = terms
         p["score"] = max(50.0, 96.0 - idx * 1.1)
@@ -620,7 +635,7 @@ async def run_live_study_search(
     field_f = f"primary_topic.field.id:{scope}" if (scope and scope != "all" and scope.isdigit()) else ""
 
     def build_oal(author_q: str, year_f: str, use_issn: bool, use_kw: bool) -> str:
-        filters = ["type:article|preprint"]
+        filters = [f"type:{ALLOWED_OPENALEX_TYPES}"]
         if field_f and not use_issn:
             filters.insert(0, field_f)
         if author_q:
@@ -648,7 +663,7 @@ async def run_live_study_search(
             q_bits = [b for b in (author_q, kw_val if use_kw else "") if b]
             if q_bits:
                 params.append(f"query={quote(' '.join(q_bits), safe='')}")
-        c_filters: list[str] = []
+        c_filters: list[str] = list(ALLOWED_CROSSREF_TYPE_FILTERS)
         if use_issn and issn:
             c_filters.append(f"issn:{issn}")
         if year_val:
@@ -690,43 +705,37 @@ async def run_live_study_search(
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     found: dict[str, tuple[int, dict[str, Any]]] = {}
 
-    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
-        # 1. Try OpenAlex first unless No-OpenAlex mode is enabled, stop early on 429
-        if openalex_is_enabled():
-            for tier, url in oal_urls:
-                if recently_rate_limited(window=30.0):
-                    break
-                try:
-                    resp = await client.get(with_key(url))
-                except Exception:
-                    continue
-                note_response(resp.status_code)
-                if resp.status_code == 429:
-                    break
-                if resp.status_code != 200:
-                    continue
-                for w in resp.json().get("results") or []:
-                    p = parse_openalex_work(w)
-                    if p["title"] and p["canonical_id"] not in found:
-                        found[p["canonical_id"]] = (tier, p)
-                if len(found) >= 15 and not swap_candidates:
-                    break
+    async with httpx.AsyncClient(timeout=7.5, follow_redirects=True, headers=headers) as client:
+        # Run OpenAlex (when enabled & not rate-limited) and Crossref IN PARALLEL for fast loading
+        oal_slice = oal_urls[:3] if (openalex_is_enabled() and not recently_rate_limited(window=45.0)) else []
+        cr_slice = cr_urls[:4]
+        tasks = [client.get(with_key(url)) for _t, url in oal_slice] + [client.get(url) for _t, url in cr_slice]
+        resps = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # 2. Always query Crossref for primary + swap author (free, zero daily dollar cap)
-        cr_tasks = [client.get(url) for _t, url in cr_urls[:4]]
-        cr_resps = await asyncio.gather(*cr_tasks, return_exceptions=True)
-        for (tier, _url), resp in zip(cr_urls[:4], cr_resps):
+        for (tier, _url), resp in zip(oal_slice, resps[: len(oal_slice)]):
+            if isinstance(resp, Exception):
+                continue
+            note_response(resp.status_code)
+            if resp.status_code != 200:
+                continue
+            for w in resp.json().get("results") or []:
+                p = parse_openalex_work(w)
+                if not is_acceptable_manuscript(p):
+                    continue
+                if p["canonical_id"] not in found:
+                    found[p["canonical_id"]] = (tier, p)
+
+        for (tier, _url), resp in zip(cr_slice, resps[len(oal_slice) :]):
             if isinstance(resp, Exception) or resp.status_code != 200:
                 continue
             for item in (resp.json().get("message") or {}).get("items") or []:
                 p = parse_crossref_work(item)
-                if not p["title"]:
+                if not is_acceptable_manuscript(p):
                     continue
                 cid = p["canonical_id"]
                 if cid not in found:
                     found[cid] = (tier, p)
                 else:
-                    # Enrich missing citation count or authors
                     prev_tier, prev_p = found[cid]
                     if p["cited_by_count"] > prev_p.get("cited_by_count", 0):
                         prev_p["cited_by_count"] = p["cited_by_count"]
@@ -734,9 +743,14 @@ async def run_live_study_search(
                         prev_p["authors"] = p["authors"]
                     found[cid] = (min(prev_tier, tier), prev_p)
 
+    # Deduplicate by normalized title + DOI so preprint + published duplicates never repeat
+    deduped_candidates = deduplicate_papers([p for _tier, p in found.values()])
+    tier_by_cid = {p["canonical_id"]: t for t, p in found.values()}
+
     # Filter & rank all collected candidates accurately
     scored_entries: list[tuple[float, int, bool, dict[str, Any]]] = []
-    for tier, p in found.values():
+    for p in deduped_candidates:
+        tier = tier_by_cid.get(p["canonical_id"], 1)
         au_bonus, via_swap = _author_match_score(p.get("authors") or [], surname, initial, swap_candidates)
         # Skip unrelated authors when user explicitly named an author
         if surname and au_bonus == 0.0:
@@ -776,7 +790,8 @@ async def run_live_study_search(
 
         cites = int(p.get("cited_by_count") or 0)
         cite_bonus = min(30.0, math.log1p(max(0, cites)) * 6.5)
-        total_score = au_bonus + year_bonus + issn_bonus + kw_bonus + cite_bonus - tier * 1.5
+        pub_bonus = 0.0 if is_preprint_paper(p) else 6.0
+        total_score = au_bonus + year_bonus + issn_bonus + kw_bonus + cite_bonus + pub_bonus - tier * 1.5
         scored_entries.append((total_score, cites, via_swap, p))
 
     scored_entries.sort(key=lambda e: (e[0], e[1]), reverse=True)

@@ -26,6 +26,171 @@ BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) ResearchPulse/1.0"
 DOI_RE = re.compile(r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+")
 ARXIV_RE = re.compile(r"arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)", re.IGNORECASE)
 
+ALLOWED_OPENALEX_TYPES = "article|review|book-chapter|preprint"
+ALLOWED_CROSSREF_TYPE_FILTERS = (
+    "type:journal-article",
+    "type:book-chapter",
+    "type:posted-content",
+    "type:monograph",
+)
+DISALLOWED_DOC_TYPES: set[str] = {
+    "component",
+    "dataset",
+    "erratum",
+    "corrigendum",
+    "paratext",
+    "peer-review",
+    "editorial",
+    "letter",
+    "grant",
+    "report",
+    "report-component",
+    "reference-entry",
+    "proceedings-article",
+    "proceedings",
+    "other",
+    "standard",
+}
+NON_MANUSCRIPT_TITLE_RE = re.compile(
+    r"^(?:"
+    r"supplement(?:ary|al)?\b|"
+    r"supporting\s+information\b|"
+    r"corrigendum\b|"
+    r"erratum\b|"
+    r"correction(?:\s+to)?\b|"
+    r"retraction(?:\s+note)?\b|"
+    r"author\s+correction\b|"
+    r"publisher\s+correction\b|"
+    r"dataset\s+for\b|"
+    r"data\s+for\b|"
+    r"table\s+s\d+\b|"
+    r"figure\s+s\d+\b|"
+    r"appendix\s+[a-z0-9]+\b|"
+    r"front\s+matter\b|"
+    r"back\s+matter\b|"
+    r"issue\s+information\b|"
+    r"cover\s+image\b|"
+    r"editorial\s+board\b|"
+    r"reply\s+to\s+comment\b|"
+    r"comment\s+on\s+[\"'“]|"
+    r"author\s+response\b|"
+    r"peer\s+review\b|"
+    r"decision\s+letter\b|"
+    r"reviewer\s+report\b"
+    r")",
+    re.IGNORECASE,
+)
+NON_MANUSCRIPT_JOURNAL_TOKENS: tuple[str, ...] = (
+    "figshare",
+    "zenodo",
+    "dryad",
+    "mendeley data",
+    "egu general assembly",
+    "agu fall meeting",
+    "fall meeting abstracts",
+    "conference abstracts",
+    "goldschmidt abstracts",
+    "gsa abstracts",
+    "copernicus meetings",
+    "abstracts with programs",
+    "supplemental material",
+    "supporting information",
+)
+PREPRINT_TOKENS: tuple[str, ...] = (
+    "preprint",
+    "posted-content",
+    "arxiv",
+    "essoar",
+    "ess open archive",
+    "eartharxiv",
+    "biorxiv",
+    "medrxiv",
+    "research square",
+    "egusphere",
+    "ssrn",
+)
+
+
+def normalize_title_key(title: str) -> str:
+    """Return a canonical punctuation-free lowercase title key for strict deduplication."""
+    t = clean_html(title or "").lower()
+    t = re.sub(r"[^a-z0-9]+", " ", t).strip()
+    return t
+
+
+def is_preprint_paper(paper: dict[str, Any]) -> bool:
+    doc_type = str(paper.get("doc_type") or "").lower()
+    journal = str(paper.get("journal") or "").lower()
+    doi = str(paper.get("doi") or "").lower()
+    if doc_type in ("preprint", "posted-content"):
+        return True
+    if any(tok in journal for tok in PREPRINT_TOKENS):
+        return True
+    if any(tok in doi for tok in ("10.1002/essoar", "10.22541/essoar", "10.31223/", "10.48550/arxiv", "10.5194/egusphere")):
+        return True
+    return False
+
+
+def is_acceptable_manuscript(paper: dict[str, Any]) -> bool:
+    """Keep published manuscripts, review papers, book chapters, and preprints; drop supplementary/abstract clutter."""
+    title = (paper.get("title") or "").strip()
+    if len(title) < 8:
+        return False
+    doc_type = str(paper.get("doc_type") or "").strip().lower()
+    if doc_type in DISALLOWED_DOC_TYPES:
+        return False
+    if NON_MANUSCRIPT_TITLE_RE.search(title):
+        return False
+    tl = title.lower()
+    if "supplementary material" in tl or "supporting information for" in tl or "supplementary data" in tl:
+        return False
+    journal = str(paper.get("journal") or "").lower()
+    if any(tok in journal for tok in NON_MANUSCRIPT_JOURNAL_TOKENS):
+        return False
+    doi = str(paper.get("doi") or "").lower()
+    # Reject Crossref component DOIs like 10.1029/2023jb012345.s01 or /suppinfo
+    if re.search(r"(?:\.s\d+|/supp|/suppl|/fig\d+|/table\d+)$", doi):
+        return False
+    return True
+
+
+def deduplicate_papers(papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate papers by canonical_id and normalized title, keeping the published/richest version."""
+    by_key: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+
+    def _quality(p: dict[str, Any]) -> tuple[int, int, int, int]:
+        published = 0 if is_preprint_paper(p) else 1
+        cites = int(p.get("cited_by_count") or 0)
+        has_abs = 1 if len(p.get("abstract") or "") >= 60 else 0
+        has_j = 1 if (p.get("journal") or "").strip() else 0
+        return (published, cites, has_abs, has_j)
+
+    for p in papers:
+        tkey = normalize_title_key(p.get("title") or "")
+        cid = p.get("canonical_id") or ""
+        key = tkey if len(tkey) >= 16 else (cid or tkey)
+        if not key:
+            continue
+        if key not in by_key:
+            by_key[key] = p
+            order.append(key)
+        else:
+            existing = by_key[key]
+            if _quality(p) > _quality(existing):
+                # Preserve higher citation count or abstract from the discarded duplicate
+                if not p.get("abstract") and existing.get("abstract"):
+                    p["abstract"] = existing["abstract"]
+                if int(existing.get("cited_by_count") or 0) > int(p.get("cited_by_count") or 0):
+                    p["cited_by_count"] = existing["cited_by_count"]
+                by_key[key] = p
+            else:
+                if not existing.get("abstract") and p.get("abstract"):
+                    existing["abstract"] = p["abstract"]
+                if int(p.get("cited_by_count") or 0) > int(existing.get("cited_by_count") or 0):
+                    existing["cited_by_count"] = p["cited_by_count"]
+    return [by_key[k] for k in order]
+
 
 def clean_html(raw: str | None) -> str:
     """Strip HTML/XML tags and normalize whitespace."""
@@ -160,6 +325,7 @@ def parse_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
         "canonical_id": make_canonical_id(doi, title),
         "doi": doi,
         "openalex_id": oal_id,
+        "doc_type": str(work.get("type") or "").strip().lower(),
         "title": title,
         "authors": authors,
         "author_ids": author_ids,
@@ -214,6 +380,7 @@ def parse_crossref_work(item: dict[str, Any]) -> dict[str, Any]:
         "canonical_id": make_canonical_id(doi, title),
         "doi": doi,
         "openalex_id": "",
+        "doc_type": str(item.get("type") or "").strip().lower(),
         "title": title,
         "authors": authors,
         "author_ids": [],
