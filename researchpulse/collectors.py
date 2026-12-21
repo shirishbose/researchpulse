@@ -364,12 +364,15 @@ def parse_crossref_work(item: dict[str, Any]) -> dict[str, Any]:
     pub_date = ""
     for date_field in ("published-online", "published-print", "published", "issued", "created"):
         parts = ((item.get(date_field) or {}).get("date-parts") or [[]])[0]
-        if parts:
-            y = int(parts[0])
-            m = int(parts[1]) if len(parts) > 1 else 1
-            d = int(parts[2]) if len(parts) > 2 else 1
-            pub_date = f"{y:04d}-{m:02d}-{d:02d}"
-            break
+        if parts and parts[0] is not None:
+            try:
+                y = int(parts[0])
+                m = int(parts[1]) if len(parts) > 1 and parts[1] is not None else 1
+                d = int(parts[2]) if len(parts) > 2 and parts[2] is not None else 1
+                pub_date = f"{y:04d}-{m:02d}-{d:02d}"
+                break
+            except (TypeError, ValueError):
+                continue
 
     abstract = clean_html(item.get("abstract") or "")
     url = item.get("URL") or (f"https://doi.org/{doi}" if doi else "")
