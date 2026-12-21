@@ -1194,9 +1194,10 @@ class ManageDialog(QDialog):
         key_row.addWidget(self.ai_show_key_cb)
         lay.addLayout(key_row)
 
-        self.ai_model_lbl = QLabel("Model Name:")
+        self.ai_model_lbl = QLabel("Model Name (pick from list or type custom):")
         lay.addWidget(self.ai_model_lbl)
-        self.ai_model_input = QLineEdit(ai_cfg["model"])
+        self.ai_model_input = QComboBox()
+        self.ai_model_input.setEditable(True)
         lay.addWidget(self.ai_model_input)
 
         self.ai_base_lbl = QLabel("Ollama Base URL:")
@@ -1237,8 +1238,15 @@ class ManageDialog(QDialog):
         show_model = prov != "local"
         self.ai_model_lbl.setVisible(show_model)
         self.ai_model_input.setVisible(show_model)
-        if not initial:
-            self.ai_model_input.setText(meta["default_model"])
+        presets = list(meta.get("models") or [meta["default_model"]])
+        self.ai_model_input.clear()
+        for m in presets:
+            self.ai_model_input.addItem(m)
+        if initial:
+            saved_m = get_provider_config(self.config_manager.load_config().get("settings") or {})["model"]
+            self.ai_model_input.setCurrentText(saved_m or meta["default_model"])
+        else:
+            self.ai_model_input.setCurrentText(meta["default_model"])
 
         is_ollama = prov == "ollama"
         self.ai_base_lbl.setVisible(is_ollama)
@@ -1258,7 +1266,7 @@ class ManageDialog(QDialog):
         self._ai_test_worker = AITestWorker(
             prov,
             self.ai_key_input.text().strip(),
-            self.ai_model_input.text().strip(),
+            self.ai_model_input.currentText().strip(),
             self.ai_base_input.text().strip(),
         )
         self._ai_test_worker.finished_ok.connect(self._on_ai_test_done)
@@ -1269,6 +1277,13 @@ class ManageDialog(QDialog):
         color = "#15803D" if ok else "#B91C1C"
         self.ai_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600;")
         self.ai_status_lbl.setText(msg)
+        if ok:
+            # If auto-discovery resolved a working model name like "[gemini-2.5-flash]", reflect it in the box
+            import re as _re
+
+            m = _re.search(r"\[([A-Za-z0-9._:-]+)\]", msg)
+            if m:
+                self.ai_model_input.setCurrentText(m.group(1))
 
     def _save_ai_settings(self) -> None:
         prov = str(self.ai_provider_combo.currentData() or "local")
@@ -1276,7 +1291,7 @@ class ManageDialog(QDialog):
             {
                 "ai_provider": prov,
                 "ai_api_key": self.ai_key_input.text().strip(),
-                "ai_model": self.ai_model_input.text().strip(),
+                "ai_model": self.ai_model_input.currentText().strip(),
                 "ai_base_url": self.ai_base_input.text().strip() or "http://localhost:11434",
             }
         )

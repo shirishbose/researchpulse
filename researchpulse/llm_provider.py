@@ -14,13 +14,15 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
-AI_PROVIDERS: dict[str, dict[str, str]] = {
+AI_PROVIDERS: dict[str, dict[str, Any]] = {
     "local": {
         "label": "Built-in Local AI (Free, Offline, No Key)",
         "default_model": "tfidf-char4-local",
+        "models": ["tfidf-char4-local"],
         "key_url": "",
         "help": (
             "Runs 100% offline using local TF-IDF + character n-gram behavioral modeling. "
@@ -30,6 +32,12 @@ AI_PROVIDERS: dict[str, dict[str, str]] = {
     "gemini": {
         "label": "Google Gemini (Free API Key with Google Account)",
         "default_model": "gemini-2.5-flash",
+        "models": [
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-pro",
+            "gemini-flash-latest",
+        ],
         "key_url": "https://aistudio.google.com/apikey",
         "help": (
             "Click 'Get Key ↗' to sign into your Google account at Google AI Studio, "
@@ -39,24 +47,28 @@ AI_PROVIDERS: dict[str, dict[str, str]] = {
     "openai": {
         "label": "OpenAI (GPT)",
         "default_model": "gpt-4o-mini",
+        "models": ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"],
         "key_url": "https://platform.openai.com/api-keys",
         "help": "Click 'Get Key ↗', create an OpenAI API key from your account, and paste it below.",
     },
     "claude": {
         "label": "Anthropic (Claude)",
         "default_model": "claude-3-5-haiku-latest",
+        "models": ["claude-3-5-haiku-latest", "claude-sonnet-4-0"],
         "key_url": "https://console.anthropic.com/settings/keys",
         "help": "Click 'Get Key ↗', create an Anthropic API key from your console, and paste it below.",
     },
     "grok": {
         "label": "xAI (Grok)",
         "default_model": "grok-3-mini",
+        "models": ["grok-3-mini", "grok-3"],
         "key_url": "https://console.x.ai",
         "help": "Click 'Get Key ↗', create an xAI API key from your Grok console, and paste it below.",
     },
     "ollama": {
         "label": "Local Ollama (Free Open-Source LLM, Offline)",
         "default_model": "qwen2.5:3b",
+        "models": ["qwen2.5:3b", "llama3.2:3b", "gemma3:4b", "mistral:7b"],
         "key_url": "https://ollama.com",
         "help": (
             "Runs free open-source LLMs locally on your computer (e.g. 'ollama run qwen2.5:3b'). "
@@ -139,7 +151,7 @@ async def call_llm_text(
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             if prov == "gemini":
-                clean_mdl = re.sub(r"^models/", "", mdl)
+                clean_mdl = re.sub(r"^models/", "", mdl).strip()
                 key = api_key.strip()
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
@@ -147,16 +159,16 @@ async def call_llm_text(
                 }
                 url = (
                     f"https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{clean_mdl}:generateContent?key={key}"
+                    f"{quote(clean_mdl, safe='-._')}:generateContent?key={quote(key, safe='')}"
                 )
                 resp = await client.post(url, json=payload)
-                if resp.status_code == 404:
+                if resp.status_code in (400, 404):
                     alt = await _discover_gemini_model(client, key)
                     if alt and alt != clean_mdl:
                         clean_mdl = alt
                         url = (
                             f"https://generativelanguage.googleapis.com/v1beta/models/"
-                            f"{clean_mdl}:generateContent?key={key}"
+                            f"{quote(clean_mdl, safe='-._')}:generateContent?key={quote(key, safe='')}"
                         )
                         resp = await client.post(url, json=payload)
                 if resp.status_code != 200:
