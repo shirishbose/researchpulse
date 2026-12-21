@@ -50,6 +50,33 @@ STUDY_VOCABULARY: set[str] = {
     "gravity", "bouguer", "isostasy", "isostatic", "heat", "thermal", "flux",
     "paleomagnetism", "magnetotelluric", "conductivity", "partial", "melt",
     "evidence", "evidences", "constraints", "insights", "implications",
+    # Thermochemical, geodynamics, mineral physics & computational geoscience
+    "thermochemical", "thermo-chemical", "thermochemistry", "geochemical",
+    "biogeochemical", "petrology", "petrological", "petrophysical", "mineralogy",
+    "mineralogical", "hydrothermal", "magnetohydrodynamic", "convection",
+    "convective", "buoyancy", "compositional", "heterogeneity", "heterogeneous",
+    "llsvp", "llsvps", "ulvz", "ulvzs", "bridgmanite", "perovskite",
+    "post-perovskite", "olivine", "peridotite", "eclogite", "basalt", "basaltic",
+    "granite", "granitic", "gabbro", "pyrolite", "harzburgite", "craton",
+    "cratonic", "keel", "rifting", "rift", "extension", "extensional",
+    "compression", "compressional", "shortening", "convergence", "convergent",
+    "divergence", "divergent", "backarc", "forearc", "foreland", "hinterland",
+    "bayesian", "transdimensional", "adjoint", "interferometry", "eikonal",
+    "helmholtz", "migration", "microseismic", "aftershock", "aftershocks",
+    "foreshock", "rupture", "slip", "locking", "coupling", "geodesy", "geodetic",
+    "insar", "gnss", "cryosphere", "hydrology", "hydrological", "paleoclimate",
+    "palaeoclimate", "simulation", "simulations", "simulate", "simulated",
+    "benchmark", "benchmarks", "finite", "element", "volume", "difference",
+    "spectral", "coupled", "phase", "phases", "boundary", "layer", "core",
+    "inner", "outer", "lower", "upper", "deep", "shallow", "regional", "global",
+    "synthetic", "observation", "observations", "observational", "experimental",
+    "analytical", "theoretical", "statistical", "probabilistic", "deterministic",
+    "computational", "numerical", "geophysical", "geological", "tectonic",
+    "tectonics", "plumes", "slabs", "piles", "pile", "density", "temperature",
+    "pressure", "entropy", "enthalpy", "melting", "crystallization", "diffusion",
+    "advection", "conduction", "radiogenic", "cooling", "heating", "hydration",
+    "dehydration", "serpentinization", "metasomatism", "differentiation",
+    "segregation", "entrainment", "mixing", "stirring", "recycling", "subduct",
     # Multi-field scientific terms
     "climate", "monsoon", "glacier", "glacial", "permafrost", "carbon", "ocean",
     "oceanic", "continental", "atmosphere", "atmospheric", "aerosol", "precipitation",
@@ -57,7 +84,27 @@ STUDY_VOCABULARY: set[str] = {
     "neural", "network", "networks", "quantum", "genome", "protein", "catalyst",
     "battery", "material", "materials", "synthesis", "spectroscopy", "microscopy",
     "dynamics", "transport", "energy", "radiation", "sensor", "satellite", "radar",
+    "algorithm", "algorithms", "optimization", "transformer", "classification",
+    "regression", "clustering", "prediction", "forecasting", "analysis",
 }
+
+SCIENTIFIC_SUFFIXES: tuple[str, ...] = (
+    "ical", "chemical", "thermal", "mechanical", "dynamic", "dynamics",
+    "tectonic", "seismic", "magnetic", "metric", "graphic", "graphy",
+    "logy", "logical", "physics", "physical", "metry", "scopy", "tomy",
+    "tion", "sion", "ment", "ness", "ity", "ism", "ist", "ous", "ive",
+    "ing", "ised", "ized", "ising", "izing", "atory", "ology", "sphere",
+)
+
+
+def _looks_like_scientific_word(word: str) -> bool:
+    """Return True if a token looks like a scientific/technical noun or adjective rather than a surname."""
+    w = re.sub(r"[^a-z]", "", (word or "").lower())
+    if len(w) >= 12:
+        return True
+    if len(w) >= 6 and w.endswith(SCIENTIFIC_SUFFIXES):
+        return True
+    return False
 
 PROPER_NOUNS: set[str] = {
     "myanmar", "burma", "arunachal", "tibet", "himalaya", "assam", "shillong",
@@ -72,12 +119,16 @@ PROPER_NOUNS: set[str] = {
 TOKEN_WORD_RE = re.compile(r"[A-Za-z0-9\-]+")
 
 
-def normalize_study_query(raw_query: str) -> tuple[str, bool]:
+def normalize_study_query(
+    raw_query: str,
+    extra_vocab: set[str] | None = None,
+) -> tuple[str, bool]:
     """Correct common typos against scientific/geographic terms while keeping valid text."""
     text = re.sub(r"\s+", " ", (raw_query or "").strip())
     if not text:
         return "", False
 
+    vocab = STUDY_VOCABULARY | extra_vocab if extra_vocab else STUDY_VOCABULARY
     corrected = False
     out_parts: list[str] = []
     for tok in text.split(" "):
@@ -87,8 +138,9 @@ def normalize_study_query(raw_query: str) -> tuple[str, bool]:
             continue
         prefix, core, suffix = m.groups()
         core_l = core.lower()
-        if core.isalpha() and len(core) >= 5 and core_l not in STUDY_VOCABULARY:
-            matches = difflib.get_close_matches(core_l, STUDY_VOCABULARY, n=1, cutoff=0.83)
+        if core.isalpha() and len(core) >= 5 and core_l not in vocab:
+            cutoff = 0.78 if len(core) >= 6 else 0.83
+            matches = difflib.get_close_matches(core_l, vocab, n=1, cutoff=cutoff)
             if matches:
                 replacement = matches[0]
                 if replacement in PROPER_NOUNS or core[0].isupper():
@@ -108,17 +160,25 @@ async def _run_plain_study_search(
     query: str,
     sort: str = "relevance",
     field_scope: str = "19",
-    limit: int = 35,
+    limit: int = 24,
     query_engine: QueryEngine | None = None,
+    page: int = 1,
+    extra_vocab: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Execute a live study-mode literature search against OpenAlex (+ Crossref fallback)."""
-    effective_query, was_corrected = normalize_study_query(query)
+    """Execute a live paginated study-mode literature search against OpenAlex (+ Crossref fallback)."""
+    page = max(1, int(page or 1))
+    page_size = max(6, min(50, int(limit or 24)))
+    effective_query, was_corrected = normalize_study_query(query, extra_vocab=extra_vocab)
     if not effective_query:
         return {
             "query": query,
             "effective_query": "",
             "was_corrected": False,
             "items": [],
+            "page": page,
+            "page_size": page_size,
+            "total_count": 0,
+            "has_next": False,
             "scholar_url": "https://scholar.google.com/",
         }
 
@@ -142,26 +202,29 @@ async def _run_plain_study_search(
         oal_url = (
             "https://api.openalex.org/works"
             f"?filter={field_filter}type:article|preprint,title_and_abstract.search:{q_bool}"
-            f"&sort={oal_sort}&per-page={limit}"
+            f"&sort={oal_sort}&per-page={page_size}&page={page}"
         )
     else:
         oal_url = (
             "https://api.openalex.org/works"
             f"?search={quote(effective_query, safe='')}"
             f"&filter={field_filter}type:article|preprint"
-            f"&sort={oal_sort}&per-page={limit}"
+            f"&sort={oal_sort}&per-page={page_size}&page={page}"
         )
 
-    cr_sort = "published" if sort == "newest" else "relevance"
+    cr_sort = "published" if sort == "newest" else ("is-referenced-by-count" if sort == "cited" else "relevance")
+    cr_offset = (page - 1) * page_size
     cr_url = (
         "https://api.crossref.org/works"
         f"?query.bibliographic={quote(effective_query, safe='')}"
-        f"&sort={cr_sort}&order=desc&rows=15"
+        f"&sort={cr_sort}&order=desc&rows={page_size}&offset={cr_offset}"
     )
 
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     papers_by_id: dict[str, dict[str, Any]] = {}
     ordered_ids: list[str] = []
+    oal_total = 0
+    cr_total = 0
 
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
         oal_resp, cr_resp = await asyncio.gather(
@@ -174,19 +237,23 @@ async def _run_plain_study_search(
         if not isinstance(oal_resp, Exception):
             note_response(oal_resp.status_code)
         if not isinstance(oal_resp, Exception) and oal_resp.status_code == 200:
-            oal_results = (oal_resp.json().get("results") or [])
+            oal_json = oal_resp.json()
+            oal_results = oal_json.get("results") or []
+            oal_total = int((oal_json.get("meta") or {}).get("count") or 0)
 
         # Retry OpenAlex across all fields if field-filtered search returned very few papers
         if len(oal_results) < 3 and field_filter and not use_boolean_filter:
             fallback_url = (
                 "https://api.openalex.org/works"
                 f"?search={quote(effective_query, safe='')}"
-                f"&filter=type:article|preprint&sort={oal_sort}&per-page={limit}"
+                f"&filter=type:article|preprint&sort={oal_sort}&per-page={page_size}&page={page}"
             )
             try:
                 fb_resp = await client.get(with_key(fallback_url))
                 if fb_resp.status_code == 200:
-                    oal_results = fb_resp.json().get("results") or oal_results
+                    fb_json = fb_resp.json()
+                    oal_results = fb_json.get("results") or oal_results
+                    oal_total = max(oal_total, int((fb_json.get("meta") or {}).get("count") or 0))
             except Exception:
                 pass
 
@@ -198,12 +265,14 @@ async def _run_plain_study_search(
                     papers_by_id[cid] = p
                     ordered_ids.append(cid)
 
-        # Merge Crossref hits when OpenAlex results are sparse
-        if len(ordered_ids) < 12 and not isinstance(cr_resp, Exception) and cr_resp.status_code == 200:
+        # Merge Crossref hits when OpenAlex results are sparse or rate-limited
+        if len(ordered_ids) < page_size and not isinstance(cr_resp, Exception) and cr_resp.status_code == 200:
+            cr_msg = cr_resp.json().get("message") or {}
+            cr_total = int(cr_msg.get("total-results") or 0)
             q_tokens = [
                 t.lower() for t in TOKEN_WORD_RE.findall(effective_query) if len(t) >= 3
             ]
-            for item in (cr_resp.json().get("message") or {}).get("items") or []:
+            for item in cr_msg.get("items") or []:
                 p = parse_crossref_work(item)
                 if not p["title"]:
                     continue
@@ -220,10 +289,13 @@ async def _run_plain_study_search(
         compiled = query_engine.compile_plan(effective_query)
         terms = list(dict.fromkeys(terms + compiled.anchor_terms))
 
-    items = [papers_by_id[cid] for cid in ordered_ids[:limit]]
+    items = [papers_by_id[cid] for cid in ordered_ids[:page_size]]
     for idx, p in enumerate(items):
         p["matched_terms"] = terms
         p["score"] = max(50.0, 96.0 - idx * 1.1)
+
+    total_est = max(oal_total, cr_total, (page - 1) * page_size + len(items))
+    has_next = len(items) >= page_size and (page * page_size) < total_est and page < 25
 
     return {
         "query": query,
@@ -231,6 +303,10 @@ async def _run_plain_study_search(
         "was_corrected": was_corrected,
         "error": BUDGET_MESSAGE if (not items and recently_rate_limited()) else "",
         "items": items,
+        "page": page,
+        "page_size": page_size,
+        "total_count": total_est,
+        "has_next": has_next,
         "scholar_url": f"https://scholar.google.com/scholar?q={quote_plus(effective_query)}",
     }
 
@@ -367,7 +443,7 @@ def parse_study_query(raw_query: str) -> dict[str, Any]:
                 and core.lower() not in STUDY_VOCABULARY
                 and core.lower() not in PROPER_NOUNS
                 and core.lower() not in PHASE_TERMS
-                and (has_cue or core[0].isupper())
+                and (has_cue or (core[0].isupper() and not _looks_like_scientific_word(core)))
             )
             if is_name:
                 authors.append(core.capitalize() if core.islower() else core)
@@ -395,9 +471,9 @@ def parse_study_query(raw_query: str) -> dict[str, Any]:
                 or len(core) <= 2
             )
             known_mask.append(is_known)
-            if not is_known and core.isalpha() and len(core) >= 4:
+            if not is_known and core.isalpha() and len(core) >= 4 and not _looks_like_scientific_word(core):
                 # Only treat as author if it is NOT a close typo of a domain/region term
-                if not difflib.get_close_matches(core_l, STUDY_VOCABULARY, n=1, cutoff=0.83):
+                if not difflib.get_close_matches(core_l, STUDY_VOCABULARY, n=1, cutoff=0.78):
                     unknown_indices.append(i)
         if len(unknown_indices) == 1 and sum(known_mask) >= 1:
             u_idx = unknown_indices[0]
@@ -485,15 +561,21 @@ async def run_live_study_search(
     query: str,
     sort: str = "relevance",
     field_scope: str = "19",
-    limit: int = 35,
+    limit: int = 24,
     query_engine: QueryEngine | None = None,
+    page: int = 1,
+    extra_vocab: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Study search with citation-style detection, initial/surname swap tolerance, and Crossref fallback."""
+    """Study search with citation-style detection, initial/surname swap tolerance, pagination, and Crossref fallback."""
+    page = max(1, int(page or 1))
+    page_size = max(6, min(50, int(limit or 24)))
     parsed = parse_study_query(query)
     if not (parsed["authors"] or parsed["year"] or parsed["journal_issn"]):
-        return await _run_plain_study_search(query, sort, field_scope, limit, query_engine)
+        return await _run_plain_study_search(
+            query, sort, field_scope, page_size, query_engine, page=page, extra_vocab=extra_vocab
+        )
 
-    kw_text, kw_corrected = normalize_study_query(parsed["keywords"])
+    kw_text, kw_corrected = normalize_study_query(parsed["keywords"], extra_vocab=extra_vocab)
     surname = parsed["authors"][0] if parsed["authors"] else ""
     initial = parsed["author_initial"]
     swap_candidates: list[tuple[str, str]] = list(parsed["swap_candidates"])
@@ -683,7 +765,17 @@ async def run_live_study_search(
         scored_entries.append((total_score, cites, via_swap, p))
 
     scored_entries.sort(key=lambda e: (e[0], e[1]), reverse=True)
-    ordered = scored_entries[:limit]
+
+    # Safety fallback: if an inferred author (without explicit year/journal cue) found 0 papers,
+    # treat the entire query as a normal topic search so scientific terms never return empty.
+    if not scored_entries and surname and not year and not issn:
+        return await _run_plain_study_search(
+            query, sort, field_scope, page_size, query_engine, page=page, extra_vocab=extra_vocab
+        )
+
+    total_count = len(scored_entries)
+    start_idx = (page - 1) * page_size
+    ordered = scored_entries[start_idx : start_idx + page_size]
 
     items: list[dict[str, Any]] = []
     matched_swap_label = ""
@@ -691,7 +783,7 @@ async def run_live_study_search(
         if idx == 0 and via_swap and p.get("authors"):
             matched_swap_label = p["authors"][0]
         p["matched_terms"] = kw_terms
-        p["score"] = max(50.0, 96.0 - idx * 1.1)
+        p["score"] = max(50.0, 96.0 - (start_idx + idx) * 1.1)
         items.append(p)
 
     parts: list[str] = []
@@ -719,5 +811,9 @@ async def run_live_study_search(
         "interpretation": interpretation,
         "error": BUDGET_MESSAGE if (not items and recently_rate_limited()) else "",
         "items": items,
+        "page": page,
+        "page_size": page_size,
+        "total_count": total_count,
+        "has_next": (start_idx + page_size) < total_count,
         "scholar_url": f"https://scholar.google.com/scholar?q={quote_plus(scholar_q)}",
     }

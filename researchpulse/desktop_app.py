@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,6 +44,7 @@ from .collectors import CollectorService
 from .config_manager import FIELD_SCOPES, REPO_ROOT, ConfigManager
 from .db import Database, generate_bibtex
 from .journal_styles import get_journal_style
+from .local_ai import LocalInterestAI
 from .query_engine import QueryEngine
 from .study_search import run_live_study_search
 from .summary import extract_key_finding
@@ -449,16 +451,27 @@ class SyncWorker(QThread):
 
 
 class StudySearchWorker(QThread):
-    """Background worker for dedicated live literature Study Search."""
+    """Background worker for dedicated paginated live literature Study Search."""
 
     finished_ok = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
-    def __init__(self, query: str, sort: str, field_scope: str) -> None:
+    def __init__(
+        self,
+        query: str,
+        sort: str,
+        field_scope: str,
+        page: int = 1,
+        page_size: int = 24,
+        extra_vocab: set[str] | None = None,
+    ) -> None:
         super().__init__()
         self.query = query
         self.sort = sort
         self.field_scope = field_scope
+        self.page = max(1, int(page or 1))
+        self.page_size = max(6, int(page_size or 24))
+        self.extra_vocab = extra_vocab
 
     def run(self) -> None:
         try:
@@ -469,8 +482,10 @@ class StudySearchWorker(QThread):
                     query=self.query,
                     sort=self.sort,
                     field_scope=self.field_scope,
-                    limit=35,
+                    limit=self.page_size,
                     query_engine=qe,
+                    page=self.page,
+                    extra_vocab=self.extra_vocab,
                 )
             )
             self.finished_ok.emit(res)
@@ -1132,7 +1147,8 @@ class ResearchPulseWindow(QMainWindow):
         self.days = 30
         self.sort_mode = "relevant"
         self.local_filter_q = ""
-        self.latest_limit = 35
+        self.page_size = 24
+        self.feed_page = 1
         self._wide_grid = True
         self._force_quit = False
 
@@ -1140,6 +1156,7 @@ class ResearchPulseWindow(QMainWindow):
         self.study_mode = False
         self.study_data: dict[str, Any] | None = None
         self.study_sort = "relevance"
+        self.study_page = 1
 
         self._sync_worker: SyncWorker | None = None
         self._study_worker: StudySearchWorker | None = None
@@ -1302,6 +1319,19 @@ class ResearchPulseWindow(QMainWindow):
         self.study_banner.hide()
         self.content_lay.addWidget(self.study_banner)
 
+        # Local AI related-concept chips (shown in Study Search mode)
+        self.study_related_wrap = QWidget()
+        sr_lay = QHBoxLayout(self.study_related_wrap)
+        sr_lay.setContentsMargins(2, 0, 2, 0)
+        sr_lay.setSpacing(6)
+        sr_lbl = QLabel("Related:")
+        sr_lbl.setObjectName("BrandSub")
+        sr_lay.addWidget(sr_lbl)
+        self.study_related_flow = FlowLayout(spacing=6)
+        sr_lay.addLayout(self.study_related_flow, 1)
+        self.study_related_wrap.hide()
+        self.content_lay.addWidget(self.study_related_wrap)
+
         # Zone B: Featured Section
         self.feat_section_wrap = QWidget()
         fsw_lay = QVBoxLayout(self.feat_section_wrap)
@@ -1351,6 +1381,7 @@ class ResearchPulseWindow(QMainWindow):
         filter_row.setSpacing(8)
         self.sort_combo = QComboBox()
         self.sort_combo.addItem("Relevant & Recent", "relevant")
+        self.sort_combo.addItem("For You (Local AI)", "for_you")
         self.sort_combo.addItem("Latest Published", "latest")
         self.sort_combo.currentIndexChanged.connect(self._on_filter_changed)
 
@@ -1385,10 +1416,26 @@ class ResearchPulseWindow(QMainWindow):
         self.latest_lay.setSpacing(10)
         self.content_lay.addWidget(self.latest_container)
 
-        self.load_more_btn = QPushButton("Load 35 more articles")
-        self.load_more_btn.setObjectName("ToolBtn")
-        self.load_more_btn.clicked.connect(self._load_more)
-        self.content_lay.addWidget(self.load_more_btn, alignment=Qt.AlignCenter)
+        # Pagination bar (shared across Daily Feed, Saved, and Study Search)
+        self.pagination_bar = QWidget()
+        pg_lay = QHBoxLayout(self.pagination_bar)
+        pg_lay.setContentsMargins(0, 6, 0, 4)
+        pg_lay.setSpacing(10)
+        pg_lay.addStretch()
+        self.prev_page_btn = QPushButton("← Prev Page")
+        self.prev_page_btn.setObjectName("ToolBtn")
+        self.prev_page_btn.clicked.connect(lambda: self._change_page(-1))
+        self.page_info_lbl = QLabel("Page 1")
+        self.page_info_lbl.setObjectName("BrandSub")
+        self.next_page_btn = QPushButton("Next Page →")
+        self.next_page_btn.setObjectName("ToolBtn")
+        self.next_page_btn.clicked.connect(lambda: self._change_page(1))
+        pg_lay.addWidget(self.prev_page_btn)
+        pg_lay.addWidget(self.page_info_lbl)
+        pg_lay.addWidget(self.next_page_btn)
+        pg_lay.addStretch()
+        self.pagination_bar.hide()
+        self.content_lay.addWidget(self.pagination_bar)
         self.content_lay.addStretch()
 
         self.scroll.setWidget(self.scroll_content)
@@ -1565,7 +1612,8 @@ class ResearchPulseWindow(QMainWindow):
         feed_btn.clicked.connect(self._exit_study_mode)
         self.keywords_flow.addWidget(feed_btn)
 
-        for kw in self.cfg.get("quick_keywords", []):
+        pinned_kws = list(self.cfg.get("quick_keywords", []))
+        for kw in pinned_kws:
             btn = QPushButton(kw)
             btn.setObjectName("KeywordChip")
             btn.setCheckable(True)
@@ -1573,34 +1621,57 @@ class ResearchPulseWindow(QMainWindow):
             btn.clicked.connect(lambda _, k=kw: self.start_study_search(k))
             self.keywords_flow.addWidget(btn)
 
+        # Auto-inferred "Hot Reading" chips from local zero-API behavioral history
+        hot_topics = LocalInterestAI.infer_hot_reading(
+            self.db.get_recent_activity(limit=150),
+            top_k=4,
+            exclude={k.lower() for k in pinned_kws},
+        )
+        for topic in hot_topics:
+            btn = QPushButton(f"🔥 {topic}")
+            btn.setObjectName("KeywordChip")
+            btn.setToolTip("Hot Reading — inferred locally from your recent searches & reading")
+            btn.setCheckable(True)
+            btn.setChecked(self.study_mode and self.active_keyword.lower() == topic.lower())
+            btn.clicked.connect(lambda _, k=topic: self.start_study_search(k))
+            self.keywords_flow.addWidget(btn)
+
     def _trigger_study_from_input(self) -> None:
         q = self.study_input.text().strip()
         if q:
-            self.start_study_search(q)
+            self.start_study_search(q, page=1)
 
-    def start_study_search(self, query: str) -> None:
+    def start_study_search(self, query: str, page: int = 1) -> None:
         q = (query or "").strip()
         if not q:
             return
+        page = max(1, int(page or 1))
         self.study_mode = True
         self.saved_only = False
         self.saved_btn.setChecked(False)
         self.active_keyword = q
+        self.study_page = page
         self.study_input.setText(q)
+        if page == 1:
+            self.db.log_activity("search", query_text=q)
         self._rebuild_keyword_chips()
 
         self.study_btn.setEnabled(False)
         self.study_banner.show()
-        self.study_banner_lbl.setText(f'Searching live literature for "{q}"…')
+        self.study_related_wrap.hide()
+        self.study_banner_lbl.setText(f'Searching live literature for "{q}" (Page {page})…')
         self.feat_section_wrap.hide()
         self.filter_bar_widget.hide()
-        self.load_more_btn.hide()
+        self.pagination_bar.hide()
         self.latest_hdr_lbl.setText("Study Results")
         self.latest_count_lbl.setText("")
 
         scope_choice = self.study_scope_combo.currentData()
         eff_scope = self.field_scope if scope_choice == "field" else "all"
-        self._study_worker = StudySearchWorker(q, self.study_sort, eff_scope)
+        extra_vocab = self.db.get_vocabulary_terms(limit=1200)
+        self._study_worker = StudySearchWorker(
+            q, self.study_sort, eff_scope, page=page, page_size=self.page_size, extra_vocab=extra_vocab
+        )
         self._study_worker.finished_ok.connect(self._on_study_results)
         self._study_worker.failed.connect(self._on_study_failed)
         self._study_worker.start()
@@ -1610,6 +1681,9 @@ class ResearchPulseWindow(QMainWindow):
         self.study_data = data
         eff_q = data.get("effective_query") or self.active_keyword
         items = data.get("items") or []
+        page = int(data.get("page") or 1)
+        total_est = int(data.get("total_count") or len(items))
+        self.study_page = page
         if data.get("error"):
             self.study_banner_lbl.setText(data["error"])
             self._current_latest = []
@@ -1617,20 +1691,37 @@ class ResearchPulseWindow(QMainWindow):
             self._render_current_sections()
             return
         if data.get("interpretation"):
-            self.study_banner_lbl.setText(f"Interpreted as: {data['interpretation']} · {len(items)} papers")
+            self.study_banner_lbl.setText(f"Interpreted as: {data['interpretation']} · Page {page}")
         elif data.get("was_corrected"):
             self.study_banner_lbl.setText(
-                f'Showing results for "{eff_q}" (corrected from "{data.get("query")}") · {len(items)} papers'
+                f'Showing results for "{eff_q}" (corrected from "{data.get("query")}") · Page {page}'
             )
         else:
-            self.study_banner_lbl.setText(f'Study topic: "{eff_q}" · {len(items)} papers')
+            self.study_banner_lbl.setText(f'Study topic: "{eff_q}" · Page {page}')
 
         pinned = any(k.lower() == eff_q.lower() for k in self.cfg.get("quick_keywords", []))
         self.pin_kw_btn.setText("✓ Pinned" if pinned else "+ Pin Keyword")
-        self.latest_count_lbl.setText(f"· {len(items)} matches")
+        self.latest_count_lbl.setText(
+            f"· {len(items)} shown" + (f" (of ~{total_est:,})" if total_est > len(items) else "")
+        )
+
+        # Populate Local AI related-concept chips from returned papers
+        while self.study_related_flow.count():
+            it = self.study_related_flow.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        related = LocalInterestAI.suggest_related_keywords(eff_q, items, top_k=4)
+        for rel in related:
+            rbtn = QPushButton(rel)
+            rbtn.setObjectName("KeywordChip")
+            rbtn.clicked.connect(lambda _, k=rel: self.start_study_search(k, page=1))
+            self.study_related_flow.addWidget(rbtn)
+        self.study_related_wrap.setVisible(bool(related))
+
         self._current_latest = items
-        self._latest_total = len(items)
+        self._latest_total = total_est
         self._render_current_sections()
+        self.scroll.verticalScrollBar().setValue(0)
 
     def _on_study_failed(self, err: str) -> None:
         self.study_btn.setEnabled(True)
@@ -1639,7 +1730,7 @@ class ResearchPulseWindow(QMainWindow):
     def _on_study_sort_changed(self) -> None:
         self.study_sort = self.study_sort_combo.currentData() or "relevance"
         if self.study_mode and self.active_keyword:
-            self.start_study_search(self.active_keyword)
+            self.start_study_search(self.active_keyword, page=1)
 
     def _toggle_pin_current_keyword(self) -> None:
         eff_q = (self.study_data or {}).get("effective_query") or self.active_keyword
@@ -1668,7 +1759,9 @@ class ResearchPulseWindow(QMainWindow):
         self.saved_only = False
         self.saved_btn.setChecked(False)
         self.active_keyword = ""
+        self.feed_page = 1
         self.study_banner.hide()
+        self.study_related_wrap.hide()
         self.filter_bar_widget.show()
         self.latest_hdr_lbl.setText("Latest Journal Articles")
         self._rebuild_keyword_chips()
@@ -1677,8 +1770,9 @@ class ResearchPulseWindow(QMainWindow):
     def _toggle_saved_view(self, checked: bool) -> None:
         self.study_mode = False
         self.study_banner.hide()
+        self.study_related_wrap.hide()
         self.saved_only = checked
-        self.latest_limit = 35
+        self.feed_page = 1
         self._rebuild_keyword_chips()
         self.refresh_view()
 
@@ -1687,12 +1781,21 @@ class ResearchPulseWindow(QMainWindow):
         self.days = int(self.days_combo.currentData() or 0)
         self.journal_id = self.journal_combo.currentData() or ""
         self.local_filter_q = self.local_filter_input.text().strip()
-        self.latest_limit = 35
+        self.feed_page = 1
         self.refresh_view()
 
-    def _load_more(self) -> None:
-        self.latest_limit += 35
-        self.refresh_view()
+    def _change_page(self, delta: int) -> None:
+        if self.study_mode:
+            target = max(1, self.study_page + delta)
+            if target != self.study_page and self.active_keyword:
+                self.start_study_search(self.active_keyword, page=target)
+        else:
+            total_pages = max(1, math.ceil(self._latest_total / self.page_size))
+            target = max(1, min(total_pages, self.feed_page + delta))
+            if target != self.feed_page:
+                self.feed_page = target
+                self.refresh_view()
+                self.scroll.verticalScrollBar().setValue(0)
 
     def refresh_view(self) -> None:
         if self.study_mode:
@@ -1700,14 +1803,15 @@ class ResearchPulseWindow(QMainWindow):
             return
 
         goal_arg = "saved" if self.saved_only else ""
+        offset = (self.feed_page - 1) * self.page_size
         data = self.db.get_featured_and_latest(
             goal_filter=goal_arg,
             journal_id=self.journal_id,
             days=self.days,
             sort=self.sort_mode,
             q=self.local_filter_q,
-            limit=self.latest_limit,
-            offset=0,
+            limit=self.page_size,
+            offset=offset,
             max_featured=4,
         )
         if (
@@ -1722,13 +1826,14 @@ class ResearchPulseWindow(QMainWindow):
             self.days_combo.setCurrentIndex(3)
             self.days_combo.blockSignals(False)
             self.days = 0
+            self.feed_page = 1
             data = self.db.get_featured_and_latest(
                 goal_filter=goal_arg,
                 journal_id=self.journal_id,
                 days=0,
                 sort=self.sort_mode,
                 q=self.local_filter_q,
-                limit=self.latest_limit,
+                limit=self.page_size,
                 offset=0,
                 max_featured=4,
             )
@@ -1941,12 +2046,26 @@ class ResearchPulseWindow(QMainWindow):
             self._fill_grid(self.latest_lay, self._current_latest)
 
         if self.study_mode:
-            self.load_more_btn.hide()
+            page = int((self.study_data or {}).get("page") or self.study_page or 1)
+            has_next = bool((self.study_data or {}).get("has_next"))
+            total_est = int((self.study_data or {}).get("total_count") or len(self._current_latest))
+            total_pages = max(page, min(25, math.ceil(total_est / self.page_size))) if total_est else page
+            show_pg = page > 1 or has_next
+            self.pagination_bar.setVisible(show_pg)
+            if show_pg:
+                self.prev_page_btn.setEnabled(page > 1)
+                self.next_page_btn.setEnabled(has_next)
+                self.page_info_lbl.setText(f"Page {page} of {total_pages}  ·  {self.page_size} per page")
         else:
-            remaining = max(0, self._latest_total - len(self._current_latest))
-            self.load_more_btn.setVisible(remaining > 0)
-            if remaining > 0:
-                self.load_more_btn.setText(f"Load {min(35, remaining)} more articles ({remaining} remaining)")
+            total_pages = max(1, math.ceil(self._latest_total / self.page_size))
+            show_pg = total_pages > 1
+            self.pagination_bar.setVisible(show_pg)
+            if show_pg:
+                self.prev_page_btn.setEnabled(self.feed_page > 1)
+                self.next_page_btn.setEnabled(self.feed_page < total_pages)
+                self.page_info_lbl.setText(
+                    f"Page {self.feed_page} of {total_pages}  ·  {self._latest_total} articles"
+                )
 
     def _open_paper_link(self, paper: dict[str, Any]) -> None:
         pref = (self.cfg.get("settings") or {}).get("preferred_browser") or "system"
@@ -1954,12 +2073,18 @@ class ResearchPulseWindow(QMainWindow):
         if not target:
             target = f"https://scholar.google.com/scholar?q={quote_plus(paper.get('title') or '')}"
         open_url(target, preferred_browser=pref)
+        self.db.log_activity(
+            "open",
+            paper_id=paper.get("canonical_id") or "",
+            text_blob=f"{paper.get('title') or ''} {(paper.get('abstract') or '')[:350]}",
+        )
         if not paper.get("is_read"):
             paper["is_read"] = True
             if self.db.get_paper(paper["canonical_id"]):
                 self.db.update_paper_flags(paper["canonical_id"], {"is_read": True})
             if not self.study_mode:
                 self.refresh_view()
+        self._rebuild_keyword_chips()
 
     def _open_scholar(self, paper: dict[str, Any]) -> None:
         pref = (self.cfg.get("settings") or {}).get("preferred_browser") or "system"
@@ -1969,12 +2094,19 @@ class ResearchPulseWindow(QMainWindow):
     def _toggle_star(self, paper: dict[str, Any]) -> None:
         next_val = not bool(paper.get("is_starred"))
         paper["is_starred"] = next_val
+        if next_val:
+            self.db.log_activity(
+                "save",
+                paper_id=paper.get("canonical_id") or "",
+                text_blob=f"{paper.get('title') or ''} {(paper.get('abstract') or '')[:350]}",
+            )
         if self.db.get_paper(paper["canonical_id"]):
             self.db.update_paper_flags(paper["canonical_id"], {"is_starred": next_val})
         elif next_val:
             saved_copy = dict(paper)
             saved_copy["is_starred"] = True
             self.db.upsert_paper(saved_copy)
+        self._rebuild_keyword_chips()
         if self.study_mode:
             self._render_current_sections()
             data = self.db.get_featured_and_latest(days=0, limit=1)

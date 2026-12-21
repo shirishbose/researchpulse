@@ -15,6 +15,7 @@ from researchpulse.browser import build_clean_browser_env, normalize_url
 from researchpulse.config_manager import CONFIG_DIR, ConfigManager
 from researchpulse.db import Database, generate_bibtex, make_canonical_id
 from researchpulse.journal_styles import get_journal_style
+from researchpulse.local_ai import LocalInterestAI
 from researchpulse.query_engine import QueryEngine
 from researchpulse.study_search import normalize_study_query, parse_study_query
 from researchpulse.summary import extract_key_finding
@@ -245,6 +246,49 @@ class ResearchPulseCoreTests(unittest.TestCase):
         self.assertEqual(p6["authors"], ["Kennet"])
         self.assertIn("Kennett", p6["spelling_variants"])
         self.assertEqual(p6["keywords"], "crustal Lg")
+
+        # Scientific compound terms must never be misclassified as author surnames
+        p7 = parse_study_query("Thermochemical modelling")
+        self.assertEqual(p7["authors"], [])
+        q4, c4 = normalize_study_query("thermochemicl modling")
+        self.assertTrue(c4)
+        self.assertIn("thermochemical", q4.lower())
+        self.assertTrue("modeling" in q4.lower() or "modelling" in q4.lower())
+
+    def test_local_ai_hot_reading_and_ranking(self) -> None:
+        self.db.log_activity("search", query_text="thermochemical modelling")
+        self.db.log_activity(
+            "open",
+            paper_id="doi:10.1016/j.pepi.2024.0001",
+            text_blob="Thermochemical mantle convection and LLSVP stability beneath continents",
+        )
+        self.db.log_activity(
+            "save",
+            paper_id="doi:10.1029/2024jb0002",
+            text_blob="Thermochemical piles and core-mantle boundary buoyancy",
+        )
+        acts = self.db.get_recent_activity(limit=20)
+        self.assertEqual(len(acts), 3)
+
+        hot = LocalInterestAI.infer_hot_reading(acts, top_k=4)
+        self.assertTrue(any("thermochemical" in h.lower() for h in hot))
+
+        candidates = [
+            {"title": "Microplastic accumulation in coastal estuaries", "abstract": "Beach sediments.", "score": 80.0},
+            {"title": "3D thermochemical mantle convection modeling of LLSVPs", "abstract": "Buoyancy piles.", "score": 60.0},
+        ]
+        ranked = LocalInterestAI.rank_papers_for_user(candidates, acts)
+        self.assertIn("thermochemical", ranked[0]["title"].lower())
+
+        related = LocalInterestAI.suggest_related_keywords(
+            "thermochemical modelling",
+            [
+                {"title": "Mantle convection with dense basal piles", "abstract": "Thermochemical mantle convection."},
+                {"title": "Mantle convection and subduction recycling", "abstract": "Basal piles in lower mantle."},
+            ],
+            top_k=3,
+        )
+        self.assertTrue(any("mantle convection" in r for r in related))
 
     def test_journal_styles_and_thumbnails(self) -> None:
         s_cee = get_journal_style("Communications Earth & Environment", "2662-4435")

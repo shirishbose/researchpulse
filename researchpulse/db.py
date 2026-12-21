@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .config_manager import DATA_DIR
+from .local_ai import LocalInterestAI
 
 DEFAULT_DB_PATH = DATA_DIR / "researchpulse.db"
 
@@ -170,6 +171,21 @@ class Database:
                     errors_json TEXT DEFAULT '[]'
                 );
                 """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS user_activity (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_type TEXT NOT NULL,
+                    query_text TEXT DEFAULT '',
+                    paper_id TEXT DEFAULT '',
+                    text_blob TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_activity_created ON user_activity(created_at DESC);"
             )
             cols = {
                 row["name"]
@@ -838,6 +854,9 @@ class Database:
 
         if sort == "latest":
             latest_pool.sort(key=lambda p: (p["pub_date"] or "", p["score"]), reverse=True)
+        elif sort == "for_you":
+            activities = self.get_recent_activity(limit=180)
+            latest_pool = LocalInterestAI.rank_papers_for_user(latest_pool, activities)
         else:
             latest_pool.sort(key=lambda p: (p["score"], p["pub_date"] or ""), reverse=True)
 
@@ -848,3 +867,64 @@ class Database:
             "all_total": len(all_papers),
             "saved_count": saved_count,
         }
+
+    def log_activity(
+        self,
+        event_type: str,
+        query_text: str = "",
+        paper_id: str = "",
+        text_blob: str = "",
+    ) -> None:
+        """Record a local user search, open, or save event for offline interest modeling."""
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO user_activity (event_type, query_text, paper_id, text_blob, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    str(event_type or "open")[:24],
+                    str(query_text or "")[:300],
+                    str(paper_id or "")[:180],
+                    str(text_blob or "")[:1000],
+                    utc_now_iso(),
+                ),
+            )
+            # Keep history bounded cleanly (most recent 1500 events)
+            self._conn.execute(
+                """
+                DELETE FROM user_activity
+                WHERE id NOT IN (
+                    SELECT id FROM user_activity ORDER BY id DESC LIMIT 1500
+                );
+                """
+            )
+            self._conn.commit()
+
+    def get_recent_activity(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Return recent user activity rows newest-first."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT event_type, query_text, paper_id, text_blob, created_at
+                FROM user_activity
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_vocabulary_terms(self, limit: int = 1500) -> set[str]:
+        """Extract frequent scientific words from indexed paper titles for offline spellcheck."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT title FROM papers ORDER BY updated_at DESC LIMIT 600"
+            ).fetchall()
+        counts: dict[str, int] = {}
+        for r in rows:
+            for tok in re.findall(r"[A-Za-z]{5,}", r["title"] or ""):
+                tl = tok.lower()
+                counts[tl] = counts.get(tl, 0) + 1
+        top = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+        return {w for w, c in top if c >= 2}
