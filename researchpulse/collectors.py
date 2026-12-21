@@ -17,7 +17,7 @@ from .config_manager import ConfigManager
 from .db import Database, canonicalize_doi, make_canonical_id
 from .llm_triage import triage_top_papers
 from .notifier import send_desktop_notification
-from .openalex import note_response, with_key
+from .openalex import is_enabled as openalex_is_enabled, note_response, with_key
 from .query_engine import QueryEngine, sanitize_openalex_query
 from .thumbnails import build_deterministic_figure_url, extract_rss_image_url
 
@@ -251,6 +251,8 @@ class CollectorService:
         self._sem = asyncio.Semaphore(3)
 
     async def _get_json(self, client: httpx.AsyncClient, url: str) -> dict[str, Any] | None:
+        if "api.openalex.org" in url and not openalex_is_enabled():
+            return None
         async with self._sem:
             try:
                 resp = await client.get(
@@ -346,27 +348,39 @@ class CollectorService:
                 if papers:
                     return papers, None
 
-        # Fallback or OpenAlex-polled journal
-        if oal_src:
-            filt = f"primary_location.source.id:{oal_src}"
-        elif j_issn:
-            filt = f"primary_location.source.issn:{j_issn}"
-        else:
-            return [], f"Journal {j_name}: RSS failed and no OpenAlex source/ISSN"
+        # Fallback or OpenAlex-polled journal (with Crossref ISSN fallback when OpenAlex is disabled/unavailable)
+        if openalex_is_enabled() and (oal_src or j_issn):
+            filt = f"primary_location.source.id:{oal_src}" if oal_src else f"primary_location.source.issn:{j_issn}"
+            url = f"https://api.openalex.org/works?filter={filt}&sort=publication_date:desc&per-page=20"
+            data = await self._get_json(client, url)
+            if data:
+                for w in data.get("results") or []:
+                    p = parse_openalex_work(w)
+                    if p["title"]:
+                        if not p["journal"]:
+                            p["journal"] = j_name
+                        if not p["issn"] and j_issn:
+                            p["issn"] = j_issn
+                        papers.append(p)
+                if papers:
+                    return papers, None
 
-        url = f"https://api.openalex.org/works?filter={filt}&sort=publication_date:desc&per-page=20"
-        data = await self._get_json(client, url)
-        if not data:
-            return [], f"Journal {j_name}: fetch error"
-        for w in data.get("results") or []:
-            p = parse_openalex_work(w)
-            if p["title"]:
-                if not p["journal"]:
-                    p["journal"] = j_name
-                if not p["issn"] and j_issn:
-                    p["issn"] = j_issn
-                papers.append(p)
-        return papers, None
+        if j_issn:
+            cr_url = f"https://api.crossref.org/works?filter=issn:{quote(j_issn, safe='')}&sort=published&order=desc&rows=20"
+            cr_data = await self._get_json(client, cr_url)
+            if cr_data:
+                for item in (cr_data.get("message") or {}).get("items") or []:
+                    p = parse_crossref_work(item)
+                    if p["title"]:
+                        if not p["journal"]:
+                            p["journal"] = j_name
+                        if not p["issn"]:
+                            p["issn"] = j_issn
+                        papers.append(p)
+                if papers:
+                    return papers, None
+
+        return [], f"Journal {j_name}: fetch error"
 
     async def _fetch_single_plan(
         self,

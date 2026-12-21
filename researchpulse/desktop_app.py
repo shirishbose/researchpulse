@@ -44,7 +44,14 @@ from .collectors import CollectorService
 from .config_manager import FIELD_SCOPES, REPO_ROOT, ConfigManager
 from .db import Database, generate_bibtex
 from .journal_styles import get_journal_style
+from .llm_provider import (
+    AI_PROVIDERS,
+    get_provider_config,
+    rewrite_natural_query,
+    test_provider_connection,
+)
 from .local_ai import LocalInterestAI
+from .openalex import invalidate_cache as invalidate_openalex_cache
 from .query_engine import QueryEngine
 from .study_search import run_live_study_search
 from .summary import extract_key_finding
@@ -476,10 +483,17 @@ class StudySearchWorker(QThread):
     def run(self) -> None:
         try:
             cfg = ConfigManager()
+            settings = cfg.load_config().get("settings") or {}
             qe = QueryEngine(cfg)
+            active_q = self.query
+            ai_cfg = get_provider_config(settings)
+            if ai_cfg["provider"] != "local" and len(self.query.split()) >= 5:
+                rewritten = asyncio.run(rewrite_natural_query(self.query, settings))
+                if rewritten and rewritten.lower() != self.query.lower():
+                    active_q = rewritten
             res = asyncio.run(
                 run_live_study_search(
-                    query=self.query,
+                    query=active_q,
                     sort=self.sort,
                     field_scope=self.field_scope,
                     limit=self.page_size,
@@ -488,9 +502,47 @@ class StudySearchWorker(QThread):
                     extra_vocab=self.extra_vocab,
                 )
             )
+            if not res.get("items") and ai_cfg["provider"] != "local" and active_q == self.query:
+                rewritten = asyncio.run(rewrite_natural_query(self.query, settings))
+                if rewritten and rewritten.lower() != self.query.lower():
+                    res = asyncio.run(
+                        run_live_study_search(
+                            query=rewritten,
+                            sort=self.sort,
+                            field_scope=self.field_scope,
+                            limit=self.page_size,
+                            query_engine=qe,
+                            page=self.page,
+                            extra_vocab=self.extra_vocab,
+                        )
+                    )
+                    res["was_corrected"] = True
+                    res["query"] = self.query
+            elif active_q != self.query:
+                res["was_corrected"] = True
+                res["query"] = self.query
             self.finished_ok.emit(res)
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class AITestWorker(QThread):
+    """Background connectivity test for BYOK / Ollama AI providers."""
+
+    finished_ok = pyqtSignal(bool, str)
+
+    def __init__(self, provider: str, api_key: str, model: str, base_url: str) -> None:
+        super().__init__()
+        self.provider = provider
+        self.api_key = api_key
+        self.model = model
+        self.base_url = base_url
+
+    def run(self) -> None:
+        ok, msg = asyncio.run(
+            test_provider_connection(self.provider, self.api_key, self.model, self.base_url)
+        )
+        self.finished_ok.emit(ok, msg)
 
 
 class ThumbnailWorker(QThread):
@@ -727,6 +779,7 @@ class ManageDialog(QDialog):
         self.setWindowTitle("ResearchPulse — Private Research Profile & Journals")
         self.resize(650, 560)
         self._lookup_worker: LookupWorker | None = None
+        self._ai_test_worker: AITestWorker | None = None
         self._needs_sync = False
 
         root = QVBoxLayout(self)
@@ -735,6 +788,7 @@ class ManageDialog(QDialog):
 
         self._build_profile_tab()
         self._build_journals_tab()
+        self._build_ai_tab()
         self._build_prefs_tab()
 
         bottom = QHBoxLayout()
@@ -1064,7 +1118,13 @@ class ManageDialog(QDialog):
         poll_row.addWidget(self.rss_spin)
         lay.addLayout(poll_row)
 
-        lay.addWidget(QLabel("OpenAlex API key (free at openalex.org/settings/api - needed once the shared daily budget is used):"))
+        self.use_openalex_cb = QCheckBox(
+            "Use OpenAlex (uncheck for Crossref + RSS only — zero OpenAlex daily quota)"
+        )
+        self.use_openalex_cb.setChecked(bool(s.get("use_openalex", True)))
+        lay.addWidget(self.use_openalex_cb)
+
+        lay.addWidget(QLabel("OpenAlex API key (optional — free 10x quota at openalex.org/settings/api):"))
         self.oa_key_input = QLineEdit(str(s.get("openalex_api_key") or ""))
         self.oa_key_input.setPlaceholderText("paste key here (optional)")
         lay.addWidget(self.oa_key_input)
@@ -1091,16 +1151,149 @@ class ManageDialog(QDialog):
 
         self.tabs.addTab(tab, "Browser & Sync")
 
+    def _build_ai_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setAlignment(Qt.AlignTop)
+        lay.setSpacing(8)
+        s = self.config_manager.load_config().get("settings") or {}
+        ai_cfg = get_provider_config(s)
+
+        lay.addWidget(QLabel("AI Provider (for smart query understanding & reading assistance):"))
+        prov_row = QHBoxLayout()
+        self.ai_provider_combo = QComboBox()
+        curr_idx = 0
+        for idx, (key, meta) in enumerate(AI_PROVIDERS.items()):
+            self.ai_provider_combo.addItem(meta["label"], key)
+            if key == ai_cfg["provider"]:
+                curr_idx = idx
+        self.ai_provider_combo.setCurrentIndex(curr_idx)
+        self.ai_provider_combo.currentIndexChanged.connect(self._on_ai_provider_changed)
+        self.ai_get_key_btn = QPushButton("Get Key ↗")
+        self.ai_get_key_btn.clicked.connect(self._open_ai_key_url)
+        prov_row.addWidget(self.ai_provider_combo, 1)
+        prov_row.addWidget(self.ai_get_key_btn)
+        lay.addLayout(prov_row)
+
+        self.ai_help_lbl = QLabel("")
+        self.ai_help_lbl.setWordWrap(True)
+        self.ai_help_lbl.setStyleSheet("color: #64748B; font-size: 11.5px;")
+        lay.addWidget(self.ai_help_lbl)
+
+        self.ai_key_lbl = QLabel("API Key (stored locally in data/user_config.yaml, never synced to Git):")
+        lay.addWidget(self.ai_key_lbl)
+        key_row = QHBoxLayout()
+        self.ai_key_input = QLineEdit(ai_cfg["api_key"])
+        self.ai_key_input.setEchoMode(QLineEdit.Password)
+        self.ai_key_input.setPlaceholderText("Paste your personal API key here")
+        self.ai_show_key_cb = QCheckBox("Show")
+        self.ai_show_key_cb.toggled.connect(
+            lambda ch: self.ai_key_input.setEchoMode(QLineEdit.Normal if ch else QLineEdit.Password)
+        )
+        key_row.addWidget(self.ai_key_input, 1)
+        key_row.addWidget(self.ai_show_key_cb)
+        lay.addLayout(key_row)
+
+        self.ai_model_lbl = QLabel("Model Name:")
+        lay.addWidget(self.ai_model_lbl)
+        self.ai_model_input = QLineEdit(ai_cfg["model"])
+        lay.addWidget(self.ai_model_input)
+
+        self.ai_base_lbl = QLabel("Ollama Base URL:")
+        lay.addWidget(self.ai_base_lbl)
+        self.ai_base_input = QLineEdit(ai_cfg["base_url"])
+        self.ai_base_input.setPlaceholderText("http://localhost:11434")
+        lay.addWidget(self.ai_base_input)
+
+        btn_row = QHBoxLayout()
+        self.ai_test_btn = QPushButton("Test Connection")
+        self.ai_test_btn.clicked.connect(self._test_ai_connection)
+        save_ai_btn = QPushButton("Save AI Settings")
+        save_ai_btn.clicked.connect(self._save_ai_settings)
+        btn_row.addWidget(self.ai_test_btn)
+        btn_row.addWidget(save_ai_btn)
+        btn_row.addStretch()
+        lay.addLayout(btn_row)
+
+        self.ai_status_lbl = QLabel("")
+        self.ai_status_lbl.setWordWrap(True)
+        lay.addWidget(self.ai_status_lbl)
+
+        self._on_ai_provider_changed(initial=True)
+        self.tabs.addTab(tab, "AI Provider")
+
+    def _on_ai_provider_changed(self, _idx: int = 0, initial: bool = False) -> None:
+        prov = str(self.ai_provider_combo.currentData() or "local")
+        meta = AI_PROVIDERS.get(prov, AI_PROVIDERS["local"])
+        self.ai_help_lbl.setText(meta["help"])
+        self.ai_get_key_btn.setVisible(bool(meta["key_url"]))
+        self.ai_get_key_btn.setText("Install Ollama ↗" if prov == "ollama" else "Get Key ↗")
+
+        needs_key = prov not in ("local", "ollama")
+        self.ai_key_lbl.setVisible(needs_key)
+        self.ai_key_input.setVisible(needs_key)
+        self.ai_show_key_cb.setVisible(needs_key)
+
+        show_model = prov != "local"
+        self.ai_model_lbl.setVisible(show_model)
+        self.ai_model_input.setVisible(show_model)
+        if not initial:
+            self.ai_model_input.setText(meta["default_model"])
+
+        is_ollama = prov == "ollama"
+        self.ai_base_lbl.setVisible(is_ollama)
+        self.ai_base_input.setVisible(is_ollama)
+
+    def _open_ai_key_url(self) -> None:
+        prov = str(self.ai_provider_combo.currentData() or "local")
+        url = (AI_PROVIDERS.get(prov) or {}).get("key_url") or ""
+        if url:
+            pref = (self.config_manager.load_config().get("settings") or {}).get("preferred_browser") or "system"
+            open_url(url, preferred_browser=pref)
+
+    def _test_ai_connection(self) -> None:
+        prov = str(self.ai_provider_combo.currentData() or "local")
+        self.ai_test_btn.setEnabled(False)
+        self.ai_status_lbl.setText("Testing connection…")
+        self._ai_test_worker = AITestWorker(
+            prov,
+            self.ai_key_input.text().strip(),
+            self.ai_model_input.text().strip(),
+            self.ai_base_input.text().strip(),
+        )
+        self._ai_test_worker.finished_ok.connect(self._on_ai_test_done)
+        self._ai_test_worker.start()
+
+    def _on_ai_test_done(self, ok: bool, msg: str) -> None:
+        self.ai_test_btn.setEnabled(True)
+        color = "#15803D" if ok else "#B91C1C"
+        self.ai_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600;")
+        self.ai_status_lbl.setText(msg)
+
+    def _save_ai_settings(self) -> None:
+        prov = str(self.ai_provider_combo.currentData() or "local")
+        self.config_manager.update_settings(
+            {
+                "ai_provider": prov,
+                "ai_api_key": self.ai_key_input.text().strip(),
+                "ai_model": self.ai_model_input.text().strip(),
+                "ai_base_url": self.ai_base_input.text().strip() or "http://localhost:11434",
+            }
+        )
+        QMessageBox.information(self, "ResearchPulse", f"AI provider saved ({AI_PROVIDERS[prov]['label']}).")
+
     def _save_prefs(self) -> None:
         self.config_manager.update_settings(
             {
                 "preferred_browser": self.browser_combo.currentData(),
                 "rss_poll_minutes": self.rss_spin.value(),
+                "use_openalex": self.use_openalex_cb.isChecked(),
                 "openalex_api_key": self.oa_key_input.text().strip(),
                 "desktop_notifications": self.notify_cb.isChecked(),
                 "minimize_to_tray": self.tray_cb.isChecked(),
             }
         )
+        invalidate_openalex_cache()
         QMessageBox.information(self, "ResearchPulse", "Preferences saved.")
 
     @staticmethod

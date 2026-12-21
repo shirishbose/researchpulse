@@ -12,7 +12,13 @@ from urllib.parse import quote, quote_plus
 import httpx
 
 from .collectors import USER_AGENT, parse_crossref_work, parse_openalex_work
-from .openalex import BUDGET_MESSAGE, note_response, recently_rate_limited, with_key
+from .openalex import (
+    BUDGET_MESSAGE,
+    is_enabled as openalex_is_enabled,
+    note_response,
+    recently_rate_limited,
+    with_key,
+)
 from .query_engine import QueryEngine, sanitize_openalex_query
 
 STUDY_VOCABULARY: set[str] = {
@@ -226,23 +232,31 @@ async def _run_plain_study_search(
     oal_total = 0
     cr_total = 0
 
+    use_oal = openalex_is_enabled()
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
-        oal_resp, cr_resp = await asyncio.gather(
-            client.get(with_key(oal_url)),
-            client.get(cr_url),
-            return_exceptions=True,
-        )
+        if use_oal:
+            oal_resp, cr_resp = await asyncio.gather(
+                client.get(with_key(oal_url)),
+                client.get(cr_url),
+                return_exceptions=True,
+            )
+        else:
+            oal_resp = None
+            try:
+                cr_resp = await client.get(cr_url)
+            except Exception as exc:
+                cr_resp = exc
 
         oal_results: list[dict[str, Any]] = []
-        if not isinstance(oal_resp, Exception):
+        if oal_resp is not None and not isinstance(oal_resp, Exception):
             note_response(oal_resp.status_code)
-        if not isinstance(oal_resp, Exception) and oal_resp.status_code == 200:
+        if oal_resp is not None and not isinstance(oal_resp, Exception) and oal_resp.status_code == 200:
             oal_json = oal_resp.json()
             oal_results = oal_json.get("results") or []
             oal_total = int((oal_json.get("meta") or {}).get("count") or 0)
 
         # Retry OpenAlex across all fields if field-filtered search returned very few papers
-        if len(oal_results) < 3 and field_filter and not use_boolean_filter:
+        if use_oal and len(oal_results) < 3 and field_filter and not use_boolean_filter:
             fallback_url = (
                 "https://api.openalex.org/works"
                 f"?search={quote(effective_query, safe='')}"
@@ -677,25 +691,26 @@ async def run_live_study_search(
     found: dict[str, tuple[int, dict[str, Any]]] = {}
 
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
-        # 1. Try OpenAlex first (fast when key/budget available), stop early on 429
-        for tier, url in oal_urls:
-            if recently_rate_limited(window=30.0):
-                break
-            try:
-                resp = await client.get(with_key(url))
-            except Exception:
-                continue
-            note_response(resp.status_code)
-            if resp.status_code == 429:
-                break
-            if resp.status_code != 200:
-                continue
-            for w in resp.json().get("results") or []:
-                p = parse_openalex_work(w)
-                if p["title"] and p["canonical_id"] not in found:
-                    found[p["canonical_id"]] = (tier, p)
-            if len(found) >= 15 and not swap_candidates:
-                break
+        # 1. Try OpenAlex first unless No-OpenAlex mode is enabled, stop early on 429
+        if openalex_is_enabled():
+            for tier, url in oal_urls:
+                if recently_rate_limited(window=30.0):
+                    break
+                try:
+                    resp = await client.get(with_key(url))
+                except Exception:
+                    continue
+                note_response(resp.status_code)
+                if resp.status_code == 429:
+                    break
+                if resp.status_code != 200:
+                    continue
+                for w in resp.json().get("results") or []:
+                    p = parse_openalex_work(w)
+                    if p["title"] and p["canonical_id"] not in found:
+                        found[p["canonical_id"]] = (tier, p)
+                if len(found) >= 15 and not swap_candidates:
+                    break
 
         # 2. Always query Crossref for primary + swap author (free, zero daily dollar cap)
         cr_tasks = [client.get(url) for _t, url in cr_urls[:4]]
