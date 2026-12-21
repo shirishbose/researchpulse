@@ -200,6 +200,7 @@ async def _run_plain_study_search(
     sort_map = {
         "relevance": "relevance_score:desc",
         "newest": "publication_date:desc",
+        "oldest": "publication_date:asc",
         "cited": "cited_by_count:desc",
     }
     oal_sort = sort_map.get(sort, "relevance_score:desc")
@@ -209,8 +210,9 @@ async def _run_plain_study_search(
     if scope and scope != "all" and scope.isdigit():
         field_filter = f"primary_topic.field.id:{scope},"
 
-    # Handle domain-specific shorthand like standalone "LgQ" cleanly
-    use_boolean_filter = effective_query.lower() in {"lgq", "lg q", "qlg"}
+    # Expand domain shorthand like "LgQ" / "Lg Q" / "Qlg" even inside multi-word queries (e.g. "LgQ tomography")
+    has_lgq = bool(re.search(r"\b(?:lgq|qlg|lg[\s\-]+q)\b", effective_query, flags=re.IGNORECASE))
+    use_boolean_filter = has_lgq and query_engine is not None
     fetch_n = min(50, page_size + 12)  # Over-fetch slightly so filtering/dedup still fills a full page
     if use_boolean_filter and query_engine is not None:
         compiled = query_engine.compile_plan(effective_query)
@@ -228,14 +230,26 @@ async def _run_plain_study_search(
             f"&sort={oal_sort}&per-page={fetch_n}&page={page}"
         )
 
-    cr_sort = "published" if sort == "newest" else ("is-referenced-by-count" if sort == "cited" else "relevance")
+    cr_query_text = (
+        re.sub(r"\b(?:lgq|qlg)\b", "Lg Q attenuation", effective_query, flags=re.IGNORECASE)
+        if has_lgq
+        else effective_query
+    )
+    if sort == "newest":
+        cr_sort, cr_order = "published", "desc"
+    elif sort == "oldest":
+        cr_sort, cr_order = "published", "asc"
+    elif sort == "cited":
+        cr_sort, cr_order = "is-referenced-by-count", "desc"
+    else:
+        cr_sort, cr_order = "relevance", "desc"
     cr_offset = (page - 1) * page_size
     cr_type_filter = ",".join(ALLOWED_CROSSREF_TYPE_FILTERS)
     cr_url = (
         "https://api.crossref.org/works"
-        f"?query.bibliographic={quote(effective_query, safe='')}"
+        f"?query.bibliographic={quote(cr_query_text, safe='')}"
         f"&filter={cr_type_filter}"
-        f"&sort={cr_sort}&order=desc&rows={fetch_n}&offset={cr_offset}"
+        f"&sort={cr_sort}&order={cr_order}&rows={fetch_n}&offset={cr_offset}"
     )
 
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -294,8 +308,10 @@ async def _run_plain_study_search(
             cr_items = cr_msg.get("items") or []
             raw_cr_count = len(cr_items)
             q_tokens = [
-                t.lower() for t in TOKEN_WORD_RE.findall(effective_query) if len(t) >= 3
+                t.lower() for t in TOKEN_WORD_RE.findall(cr_query_text) if len(t) >= 3
             ]
+            if has_lgq and "lg" not in q_tokens:
+                q_tokens.append("lg")
             for item in cr_items:
                 p = parse_crossref_work(item)
                 if not is_acceptable_manuscript(p):
@@ -802,7 +818,14 @@ async def run_live_study_search(
         total_score = au_bonus + year_bonus + issn_bonus + kw_bonus + cite_bonus + pub_bonus - tier * 1.5
         scored_entries.append((total_score, cites, via_swap, p))
 
-    scored_entries.sort(key=lambda e: (e[0], e[1]), reverse=True)
+    if sort == "newest":
+        scored_entries.sort(key=lambda e: (str(e[3].get("pub_date") or ""), e[0]), reverse=True)
+    elif sort == "oldest":
+        scored_entries.sort(key=lambda e: (str(e[3].get("pub_date") or "9999"), -e[0]))
+    elif sort == "cited":
+        scored_entries.sort(key=lambda e: (e[1], e[0]), reverse=True)
+    else:
+        scored_entries.sort(key=lambda e: (e[0], e[1]), reverse=True)
 
     # Safety fallback: if an inferred author (without explicit year/journal cue) found 0 papers,
     # treat the entire query as a normal topic search so scientific terms never return empty.

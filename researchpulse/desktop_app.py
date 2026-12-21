@@ -1519,8 +1519,9 @@ class ResearchPulseWindow(QMainWindow):
         sb_lay.addWidget(self.study_banner_lbl, 1)
 
         self.study_sort_combo = QComboBox()
-        self.study_sort_combo.addItem("Best Match", "relevance")
-        self.study_sort_combo.addItem("Newest", "newest")
+        self.study_sort_combo.addItem("Best Match (Relevance)", "relevance")
+        self.study_sort_combo.addItem("Year ↓ (Newest First)", "newest")
+        self.study_sort_combo.addItem("Year ↑ (Oldest First)", "oldest")
         self.study_sort_combo.addItem("Most Cited Classics", "cited")
         self.study_sort_combo.currentIndexChanged.connect(self._on_study_sort_changed)
         sb_lay.addWidget(self.study_sort_combo)
@@ -1589,11 +1590,15 @@ class ResearchPulseWindow(QMainWindow):
         self.top_prev_btn.setObjectName("ToolBtn")
         self.top_prev_btn.clicked.connect(lambda: self._change_page(-1))
         self.top_prev_btn.hide()
+        self.top_page_nums_lay = QHBoxLayout()
+        self.top_page_nums_lay.setContentsMargins(0, 0, 0, 0)
+        self.top_page_nums_lay.setSpacing(4)
         self.top_next_btn = QPushButton("Next →")
         self.top_next_btn.setObjectName("ToolBtn")
         self.top_next_btn.clicked.connect(lambda: self._change_page(1))
         self.top_next_btn.hide()
         latest_hdr_row.addWidget(self.top_prev_btn)
+        latest_hdr_row.addLayout(self.top_page_nums_lay)
         latest_hdr_row.addWidget(self.top_next_btn)
 
         self.add_paper_btn = QPushButton("+ Add Paper / DOI")
@@ -1655,19 +1660,23 @@ class ResearchPulseWindow(QMainWindow):
         self.pagination_bar = QWidget()
         pg_lay = QHBoxLayout(self.pagination_bar)
         pg_lay.setContentsMargins(0, 6, 0, 4)
-        pg_lay.setSpacing(10)
+        pg_lay.setSpacing(6)
         pg_lay.addStretch()
-        self.prev_page_btn = QPushButton("← Prev Page")
+        self.prev_page_btn = QPushButton("← Prev")
         self.prev_page_btn.setObjectName("ToolBtn")
         self.prev_page_btn.clicked.connect(lambda: self._change_page(-1))
-        self.page_info_lbl = QLabel("Page 1")
+        self.page_nums_lay = QHBoxLayout()
+        self.page_nums_lay.setContentsMargins(0, 0, 0, 0)
+        self.page_nums_lay.setSpacing(4)
+        self.page_info_lbl = QLabel("")
         self.page_info_lbl.setObjectName("BrandSub")
-        self.next_page_btn = QPushButton("Next Page →")
+        self.next_page_btn = QPushButton("Next →")
         self.next_page_btn.setObjectName("ToolBtn")
         self.next_page_btn.clicked.connect(lambda: self._change_page(1))
         pg_lay.addWidget(self.prev_page_btn)
-        pg_lay.addWidget(self.page_info_lbl)
+        pg_lay.addLayout(self.page_nums_lay)
         pg_lay.addWidget(self.next_page_btn)
+        pg_lay.addWidget(self.page_info_lbl)
         pg_lay.addStretch()
         self.pagination_bar.hide()
         self.content_lay.addWidget(self.pagination_bar)
@@ -2026,18 +2035,44 @@ class ResearchPulseWindow(QMainWindow):
         self.feed_page = 1
         self.refresh_view()
 
-    def _change_page(self, delta: int) -> None:
+    def _goto_page(self, target_page: int) -> None:
+        target = max(1, min(25, int(target_page or 1)))
         if self.study_mode:
-            target = max(1, self.study_page + delta)
             if target != self.study_page and self.active_keyword:
                 self.start_study_search(self.active_keyword, page=target)
         else:
             total_pages = max(1, math.ceil(self._latest_total / self.page_size))
-            target = max(1, min(total_pages, self.feed_page + delta))
+            target = max(1, min(total_pages, target))
             if target != self.feed_page:
                 self.feed_page = target
                 self.refresh_view()
                 self.scroll.verticalScrollBar().setValue(0)
+
+    def _change_page(self, delta: int) -> None:
+        cur = self.study_page if self.study_mode else self.feed_page
+        self._goto_page(cur + delta)
+
+    def _rebuild_page_buttons(self, cur_page: int, max_page: int, show: bool) -> None:
+        for lay in (self.top_page_nums_lay, self.page_nums_lay):
+            while lay.count():
+                it = lay.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+        if not show:
+            return
+        # Show a 5-page sliding window (e.g. 1 2 3 4 5, then 3 4 5 6 7, ...)
+        window = 5
+        start = max(1, cur_page - 2)
+        end = min(max_page, start + window - 1)
+        start = max(1, end - window + 1)
+        for lay in (self.top_page_nums_lay, self.page_nums_lay):
+            for pnum in range(start, end + 1):
+                btn = QPushButton(str(pnum))
+                btn.setObjectName("PrimaryBtn" if pnum == cur_page else "ToolBtn")
+                btn.setFixedWidth(34)
+                btn.setEnabled(pnum != cur_page)
+                btn.clicked.connect(lambda _, n=pnum: self._goto_page(n))
+                lay.addWidget(btn)
 
     def refresh_view(self) -> None:
         if self.study_mode:
@@ -2302,10 +2337,14 @@ class ResearchPulseWindow(QMainWindow):
                 self.top_prev_btn.setEnabled(page > 1)
                 self.top_next_btn.setEnabled(has_next)
                 if total_est > 0 and total_est <= 25000:
-                    total_pages = max(page, min(25, math.ceil(total_est / self.page_size)))
-                    self.page_info_lbl.setText(f"Page {page} of {total_pages}")
+                    max_p = max(page, min(25, math.ceil(total_est / self.page_size)))
                 else:
-                    self.page_info_lbl.setText(f"Page {page}" + (" · more available" if has_next else ""))
+                    max_p = max(page + (4 if has_next else 0), 5 if has_next else page)
+                    max_p = min(25, max_p)
+                self._rebuild_page_buttons(page, max_p, True)
+                self.page_info_lbl.setText(f"  of {max_p}+" if has_next and max_p < 25 else f"  of {max_p}")
+            else:
+                self._rebuild_page_buttons(1, 1, False)
         else:
             total_pages = max(1, math.ceil(self._latest_total / self.page_size))
             show_pg = total_pages > 1
@@ -2317,9 +2356,10 @@ class ResearchPulseWindow(QMainWindow):
                 self.next_page_btn.setEnabled(self.feed_page < total_pages)
                 self.top_prev_btn.setEnabled(self.feed_page > 1)
                 self.top_next_btn.setEnabled(self.feed_page < total_pages)
-                self.page_info_lbl.setText(
-                    f"Page {self.feed_page} of {total_pages}  ·  {self._latest_total} articles"
-                )
+                self._rebuild_page_buttons(self.feed_page, total_pages, True)
+                self.page_info_lbl.setText(f"  ·  {self._latest_total} articles")
+            else:
+                self._rebuild_page_buttons(1, 1, False)
 
     def _open_paper_link(self, paper: dict[str, Any]) -> None:
         pref = (self.cfg.get("settings") or {}).get("preferred_browser") or "system"
