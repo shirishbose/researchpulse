@@ -31,12 +31,13 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
     },
     "gemini": {
         "label": "Google Gemini (Free API Key with Google Account)",
-        "default_model": "gemini-2.5-flash",
+        "default_model": "gemini-flash-latest",
         "models": [
+            "gemini-flash-latest",
             "gemini-2.5-flash",
             "gemini-2.5-flash-lite",
+            "gemini-3-flash-preview",
             "gemini-2.5-pro",
-            "gemini-flash-latest",
         ],
         "key_url": "https://aistudio.google.com/apikey",
         "help": (
@@ -99,32 +100,41 @@ def get_provider_config(settings: dict[str, Any] | None) -> dict[str, str]:
     }
 
 
-async def _discover_gemini_model(client: httpx.AsyncClient, api_key: str) -> str:
-    """Query Gemini /v1beta/models to auto-select an available generateContent Flash model."""
+async def _discover_gemini_models(client: httpx.AsyncClient, api_key: str) -> list[str]:
+    """Query Gemini /v1beta/models and return ranked generateContent text models (newest Flash first)."""
+    skip_tokens = ("tts", "image", "imagen", "veo", "embedding", "aqa", "audio", "robotics", "computer-use")
     try:
         resp = await client.get(
-            f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+            f"https://generativelanguage.googleapis.com/v1beta/models?key={quote(api_key, safe='')}"
         )
         if resp.status_code != 200:
-            return ""
-        models = resp.json().get("models") or []
+            return []
         valid: list[str] = []
-        for m in models:
+        for m in resp.json().get("models") or []:
             methods = m.get("supportedGenerationMethods") or []
             if "generateContent" not in methods:
                 continue
             name = re.sub(r"^models/", "", str(m.get("name") or "").strip())
-            if name:
-                valid.append(name)
-        for pref in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-2.5-pro"):
-            if pref in valid:
-                return pref
-        for name in valid:
-            if "gemini" in name and "flash" in name and "tts" not in name and "image" not in name:
-                return name
-        return valid[0] if valid else ""
+            if not name or "gemini" not in name.lower():
+                continue
+            if any(tok in name.lower() for tok in skip_tokens):
+                continue
+            valid.append(name)
+
+        def rank_key(name: str) -> tuple[int, float, int]:
+            nl = name.lower()
+            if nl == "gemini-flash-latest":
+                return (100, 99.0, 1)
+            ver_m = re.search(r"gemini-(\d+(?:\.\d+)?)", nl)
+            ver = float(ver_m.group(1)) if ver_m else 0.0
+            is_flash = 1 if "flash" in nl else 0
+            is_lite = 1 if "lite" in nl else 0
+            return (is_flash * 10 - is_lite, ver, 0 if "exp" in nl else 1)
+
+        valid.sort(key=rank_key, reverse=True)
+        return valid
     except Exception:
-        return ""
+        return []
 
 
 async def call_llm_text(
@@ -157,20 +167,29 @@ async def call_llm_text(
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {"temperature": 0.1, "maxOutputTokens": 180},
                 }
-                url = (
-                    f"https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{quote(clean_mdl, safe='-._')}:generateContent?key={quote(key, safe='')}"
-                )
-                resp = await client.post(url, json=payload)
+
+                async def _try_gemini(mname: str) -> httpx.Response:
+                    u = (
+                        f"https://generativelanguage.googleapis.com/v1beta/models/"
+                        f"{quote(mname, safe='-._')}:generateContent?key={quote(key, safe='')}"
+                    )
+                    return await client.post(u, json=payload)
+
+                resp = await _try_gemini(clean_mdl)
+                tried = {clean_mdl}
                 if resp.status_code in (400, 404):
-                    alt = await _discover_gemini_model(client, key)
-                    if alt and alt != clean_mdl:
-                        clean_mdl = alt
-                        url = (
-                            f"https://generativelanguage.googleapis.com/v1beta/models/"
-                            f"{quote(clean_mdl, safe='-._')}:generateContent?key={quote(key, safe='')}"
-                        )
-                        resp = await client.post(url, json=payload)
+                    candidates = await _discover_gemini_models(client, key)
+                    for fallback_m in ["gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-3-flash-preview"]:
+                        if fallback_m not in candidates:
+                            candidates.append(fallback_m)
+                    for cand in candidates:
+                        if cand in tried:
+                            continue
+                        tried.add(cand)
+                        resp = await _try_gemini(cand)
+                        clean_mdl = cand
+                        if resp.status_code == 200 or len(tried) >= 7:
+                            break
                 if resp.status_code != 200:
                     return False, f"Gemini ({clean_mdl}) HTTP {resp.status_code}: {resp.text[:160]}"
                 data = resp.json()
