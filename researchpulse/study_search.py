@@ -235,21 +235,17 @@ async def _run_plain_study_search(
         if has_lgq
         else effective_query
     )
-    if sort == "newest":
-        cr_sort, cr_order = "published", "desc"
-    elif sort == "oldest":
-        cr_sort, cr_order = "published", "asc"
-    elif sort == "cited":
-        cr_sort, cr_order = "is-referenced-by-count", "desc"
-    else:
-        cr_sort, cr_order = "relevance", "desc"
-    cr_offset = (page - 1) * page_size
+    # Crossref's server-side sort=published returns off-topic loose-OR hits from 2027/1833;
+    # fetch a relevant pool and sort locally by Year desc/asc or citations instead.
+    cr_local_sort = sort in ("newest", "oldest", "cited")
+    cr_rows = 100 if cr_local_sort else fetch_n
+    cr_offset = 0 if cr_local_sort else (page - 1) * page_size
     cr_type_filter = ",".join(ALLOWED_CROSSREF_TYPE_FILTERS)
     cr_url = (
         "https://api.crossref.org/works"
         f"?query.bibliographic={quote(cr_query_text, safe='')}"
         f"&filter={cr_type_filter}"
-        f"&sort={cr_sort}&order={cr_order}&rows={fetch_n}&offset={cr_offset}"
+        f"&sort=relevance&order=desc&rows={cr_rows}&offset={cr_offset}"
     )
 
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -335,25 +331,37 @@ async def _run_plain_study_search(
             key=lambda pair: (1 if is_preprint_paper(pair[1]) else 0, pair[0]),
         )
         deduped = [p for _i, p in deduped]
+    elif sort == "newest" and oal_total == 0:
+        deduped.sort(key=lambda p: (str(p.get("pub_date") or ""), int(p.get("cited_by_count") or 0)), reverse=True)
+    elif sort == "oldest" and oal_total == 0:
+        deduped.sort(key=lambda p: (str(p.get("pub_date") or "9999"), -int(p.get("cited_by_count") or 0)))
+    elif sort == "cited" and oal_total == 0:
+        deduped.sort(key=lambda p: (int(p.get("cited_by_count") or 0), str(p.get("pub_date") or "")), reverse=True)
 
     terms = [t.lower() for t in TOKEN_WORD_RE.findall(effective_query) if len(t) >= 2]
     if query_engine is not None:
         compiled = query_engine.compile_plan(effective_query)
         terms = list(dict.fromkeys(terms + compiled.anchor_terms))
 
-    items = deduped[:page_size]
+    if cr_local_sort and oal_total == 0:
+        start_i = (page - 1) * page_size
+        items = deduped[start_i : start_i + page_size]
+        total_est = len(deduped)
+        has_next = (start_i + page_size) < len(deduped)
+    else:
+        items = deduped[:page_size]
+        # Only report OpenAlex's scoped total_count (Crossref's total-results is an inflated single-word OR count)
+        total_est = oal_total if oal_total > 0 else 0
+        has_more_source = (
+            len(oal_results) >= page_size
+            or raw_cr_count >= page_size
+            or len(deduped) > page_size
+        )
+        has_next = bool(items) and has_more_source and page < 25 and (total_est == 0 or (page * page_size) < total_est)
+
     for idx, p in enumerate(items):
         p["matched_terms"] = terms
         p["score"] = max(50.0, 96.0 - idx * 1.1)
-
-    # Only report OpenAlex's scoped total_count (Crossref's total-results is an inflated single-word OR count)
-    total_est = oal_total if oal_total > 0 else 0
-    has_more_source = (
-        len(oal_results) >= page_size
-        or raw_cr_count >= page_size
-        or len(deduped) > page_size
-    )
-    has_next = bool(items) and has_more_source and page < 25 and (total_est == 0 or (page * page_size) < total_est)
 
     return {
         "query": query,
