@@ -316,9 +316,14 @@ async def _run_plain_study_search(
                 p = parse_crossref_work(item)
                 if not is_acceptable_manuscript(p):
                     continue
-                hay = f"{p['title']} {p['abstract']}".lower()
-                if q_tokens and not any(t in hay for t in q_tokens):
+                hay = f"{p['title']} {p['abstract']} {p.get('journal', '')}".lower()
+                if has_lgq and not re.search(r"\b(?:lg|lgq|qlg)\b", hay):
                     continue
+                if q_tokens:
+                    matched_n = sum(1 for t in q_tokens if t in hay)
+                    min_req = 2 if (len(q_tokens) >= 2 and sort in ("newest", "oldest")) else 1
+                    if matched_n < min_req:
+                        continue
                 collected.append(p)
 
     # Strict title + DOI deduplication (prefers published manuscripts over preprints)
