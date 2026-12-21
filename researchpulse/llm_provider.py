@@ -29,7 +29,7 @@ AI_PROVIDERS: dict[str, dict[str, str]] = {
     },
     "gemini": {
         "label": "Google Gemini (Free API Key with Google Account)",
-        "default_model": "gemini-2.0-flash",
+        "default_model": "gemini-2.5-flash",
         "key_url": "https://aistudio.google.com/apikey",
         "help": (
             "Click 'Get Key ↗' to sign into your Google account at Google AI Studio, "
@@ -73,6 +73,10 @@ def get_provider_config(settings: dict[str, Any] | None) -> dict[str, str]:
         provider = "local"
     meta = AI_PROVIDERS[provider]
     model = str(s.get("ai_model") or "").strip() or meta["default_model"]
+    if provider == "gemini":
+        model = re.sub(r"^models/", "", model)
+        if model in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-pro"):
+            model = meta["default_model"]
     api_key = str(s.get("ai_api_key") or "").strip()
     base_url = str(s.get("ai_base_url") or "http://localhost:11434").strip().rstrip("/")
     return {
@@ -81,6 +85,34 @@ def get_provider_config(settings: dict[str, Any] | None) -> dict[str, str]:
         "api_key": api_key,
         "base_url": base_url,
     }
+
+
+async def _discover_gemini_model(client: httpx.AsyncClient, api_key: str) -> str:
+    """Query Gemini /v1beta/models to auto-select an available generateContent Flash model."""
+    try:
+        resp = await client.get(
+            f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+        )
+        if resp.status_code != 200:
+            return ""
+        models = resp.json().get("models") or []
+        valid: list[str] = []
+        for m in models:
+            methods = m.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            name = re.sub(r"^models/", "", str(m.get("name") or "").strip())
+            if name:
+                valid.append(name)
+        for pref in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-2.5-pro"):
+            if pref in valid:
+                return pref
+        for name in valid:
+            if "gemini" in name and "flash" in name and "tts" not in name and "image" not in name:
+                return name
+        return valid[0] if valid else ""
+    except Exception:
+        return ""
 
 
 async def call_llm_text(
@@ -107,22 +139,33 @@ async def call_llm_text(
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             if prov == "gemini":
-                url = (
-                    f"https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{mdl}:generateContent?key={api_key.strip()}"
-                )
+                clean_mdl = re.sub(r"^models/", "", mdl)
+                key = api_key.strip()
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {"temperature": 0.1, "maxOutputTokens": 180},
                 }
+                url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{clean_mdl}:generateContent?key={key}"
+                )
                 resp = await client.post(url, json=payload)
+                if resp.status_code == 404:
+                    alt = await _discover_gemini_model(client, key)
+                    if alt and alt != clean_mdl:
+                        clean_mdl = alt
+                        url = (
+                            f"https://generativelanguage.googleapis.com/v1beta/models/"
+                            f"{clean_mdl}:generateContent?key={key}"
+                        )
+                        resp = await client.post(url, json=payload)
                 if resp.status_code != 200:
-                    return False, f"Gemini HTTP {resp.status_code}: {resp.text[:160]}"
+                    return False, f"Gemini ({clean_mdl}) HTTP {resp.status_code}: {resp.text[:160]}"
                 data = resp.json()
                 cands = data.get("candidates") or []
                 parts = (((cands[0] if cands else {}).get("content") or {}).get("parts") or [])
                 txt = "".join(str(p.get("text") or "") for p in parts).strip()
-                return (bool(txt), txt or "Empty response from Gemini.")
+                return (bool(txt), f"[{clean_mdl}] {txt}" if txt else "Empty response from Gemini.")
 
             if prov in ("openai", "grok"):
                 endpoint = (
