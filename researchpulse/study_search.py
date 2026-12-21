@@ -288,13 +288,15 @@ async def _run_plain_study_search(
                 collected.append(p)
 
         # Merge Crossref hits when OpenAlex results are sparse or disabled/rate-limited
+        raw_cr_count = 0
         if len(collected) < page_size and not isinstance(cr_resp, Exception) and cr_resp.status_code == 200:
             cr_msg = cr_resp.json().get("message") or {}
-            cr_total = int(cr_msg.get("total-results") or 0)
+            cr_items = cr_msg.get("items") or []
+            raw_cr_count = len(cr_items)
             q_tokens = [
                 t.lower() for t in TOKEN_WORD_RE.findall(effective_query) if len(t) >= 3
             ]
-            for item in cr_msg.get("items") or []:
+            for item in cr_items:
                 p = parse_crossref_work(item)
                 if not is_acceptable_manuscript(p):
                     continue
@@ -323,8 +325,14 @@ async def _run_plain_study_search(
         p["matched_terms"] = terms
         p["score"] = max(50.0, 96.0 - idx * 1.1)
 
-    total_est = max(oal_total, cr_total, (page - 1) * page_size + len(items))
-    has_next = len(items) >= page_size and (page * page_size) < total_est and page < 25
+    # Only report OpenAlex's scoped total_count (Crossref's total-results is an inflated single-word OR count)
+    total_est = oal_total if oal_total > 0 else 0
+    has_more_source = (
+        len(oal_results) >= page_size
+        or raw_cr_count >= page_size
+        or len(deduped) > page_size
+    )
+    has_next = bool(items) and has_more_source and page < 25 and (total_est == 0 or (page * page_size) < total_est)
 
     return {
         "query": query,

@@ -1585,6 +1585,17 @@ class ResearchPulseWindow(QMainWindow):
         latest_hdr_row.addWidget(self.latest_count_lbl)
         latest_hdr_row.addStretch()
 
+        self.top_prev_btn = QPushButton("← Prev")
+        self.top_prev_btn.setObjectName("ToolBtn")
+        self.top_prev_btn.clicked.connect(lambda: self._change_page(-1))
+        self.top_prev_btn.hide()
+        self.top_next_btn = QPushButton("Next →")
+        self.top_next_btn.setObjectName("ToolBtn")
+        self.top_next_btn.clicked.connect(lambda: self._change_page(1))
+        self.top_next_btn.hide()
+        latest_hdr_row.addWidget(self.top_prev_btn)
+        latest_hdr_row.addWidget(self.top_next_btn)
+
         self.add_paper_btn = QPushButton("+ Add Paper / DOI")
         self.add_paper_btn.setObjectName("ToolBtn")
         self.add_paper_btn.clicked.connect(self._open_add_paper_dialog)
@@ -1931,9 +1942,10 @@ class ResearchPulseWindow(QMainWindow):
 
         pinned = any(k.lower() == eff_q.lower() for k in self.cfg.get("quick_keywords", []))
         self.pin_kw_btn.setText("✓ Pinned" if pinned else "+ Pin Keyword")
-        self.latest_count_lbl.setText(
-            f"· {len(items)} shown" + (f" (of ~{total_est:,})" if total_est > len(items) else "")
-        )
+        if total_est > len(items) and total_est <= 25000:
+            self.latest_count_lbl.setText(f"· {len(items)} shown (Page {page} · ~{total_est:,} matches)")
+        else:
+            self.latest_count_lbl.setText(f"· {len(items)} manuscripts on Page {page}")
 
         # Populate Local AI related-concept chips from returned papers
         while self.study_related_flow.count():
@@ -2279,21 +2291,32 @@ class ResearchPulseWindow(QMainWindow):
         if self.study_mode:
             page = int((self.study_data or {}).get("page") or self.study_page or 1)
             has_next = bool((self.study_data or {}).get("has_next"))
-            total_est = int((self.study_data or {}).get("total_count") or len(self._current_latest))
-            total_pages = max(page, min(25, math.ceil(total_est / self.page_size))) if total_est else page
+            total_est = int((self.study_data or {}).get("total_count") or 0)
             show_pg = page > 1 or has_next
             self.pagination_bar.setVisible(show_pg)
+            self.top_prev_btn.setVisible(show_pg)
+            self.top_next_btn.setVisible(show_pg)
             if show_pg:
                 self.prev_page_btn.setEnabled(page > 1)
                 self.next_page_btn.setEnabled(has_next)
-                self.page_info_lbl.setText(f"Page {page} of {total_pages}  ·  {self.page_size} per page")
+                self.top_prev_btn.setEnabled(page > 1)
+                self.top_next_btn.setEnabled(has_next)
+                if total_est > 0 and total_est <= 25000:
+                    total_pages = max(page, min(25, math.ceil(total_est / self.page_size)))
+                    self.page_info_lbl.setText(f"Page {page} of {total_pages}")
+                else:
+                    self.page_info_lbl.setText(f"Page {page}" + (" · more available" if has_next else ""))
         else:
             total_pages = max(1, math.ceil(self._latest_total / self.page_size))
             show_pg = total_pages > 1
             self.pagination_bar.setVisible(show_pg)
+            self.top_prev_btn.setVisible(show_pg)
+            self.top_next_btn.setVisible(show_pg)
             if show_pg:
                 self.prev_page_btn.setEnabled(self.feed_page > 1)
                 self.next_page_btn.setEnabled(self.feed_page < total_pages)
+                self.top_prev_btn.setEnabled(self.feed_page > 1)
+                self.top_next_btn.setEnabled(self.feed_page < total_pages)
                 self.page_info_lbl.setText(
                     f"Page {self.feed_page} of {total_pages}  ·  {self._latest_total} articles"
                 )
