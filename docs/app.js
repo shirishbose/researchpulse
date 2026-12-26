@@ -954,7 +954,6 @@
     }
     persistField("saved", state.saved);
     renderAll();
-    if (state.feed.featured?.length) loadPointingResearch(state.feed.featured[0]);
   }
 
   function renderPagination(curPage, maxPage, hasNext, onGoto) {
@@ -1318,7 +1317,6 @@
     persistField("read", state.read);
     persistField("activity", state.activity);
     renderAll();
-    if (state.feed.featured?.length) loadPointingResearch(state.feed.featured[0]);
   }
 
   async function syncToPrivateGist(direction) {
