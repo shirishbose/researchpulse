@@ -13,8 +13,12 @@ from typing import Any
 from urllib.parse import urljoin
 
 import httpx
-from PyQt5.QtCore import QRectF, Qt
-from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
+
+try:
+    from PyQt5.QtCore import QRectF, Qt
+    from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
+except ImportError:  # Headless / CI feed-export environment without Qt
+    QRectF = Qt = QColor = QFont = QImage = QPainter = QPainterPath = QPen = QPixmap = None  # type: ignore
 
 from .config_manager import DATA_DIR
 from .journal_styles import JournalStyle

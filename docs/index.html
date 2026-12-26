@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="paper">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ResearchPulse — Scientific Literature &amp; Research Search</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand">
+      <h1>ResearchPulse</h1>
+      <span id="syncStatus" class="sub">Loading daily brief…</span>
+    </div>
+    <div class="mast-actions">
+      <button id="savedBtn" class="tool-btn" type="button">Saved ★ (0)</button>
+      <button id="aiDrawerBtn" class="primary-btn" type="button">✦ AI Assistant</button>
+      <button id="themeBtn" class="tool-btn" type="button" title="Toggle Day / Night">☾</button>
+      <button id="setupBtn" class="tool-btn" type="button">⚙ Setup</button>
+    </div>
+  </header>
+
+  <section class="search-bar-wrap">
+    <form id="searchForm" class="search-row" autocomplete="off">
+      <input
+        id="searchInput"
+        type="text"
+        placeholder="Research Search (e.g., LgQ tomography, Thermochemical modelling, Zhao 2013 Tibet EPSL, crustal Lg kennet)"
+      />
+      <select id="scopeSelect" title="Research Field Scope">
+        <option value="19" selected>Earth &amp; Planetary</option>
+        <option value="all">All Research Fields</option>
+        <option value="31">Physics &amp; Astronomy</option>
+        <option value="17">Computer Science</option>
+        <option value="23">Environmental Science</option>
+        <option value="22">Engineering</option>
+        <option value="16">Chemistry</option>
+      </select>
+      <button id="searchBtn" class="primary-btn" type="submit">Research Search</button>
+    </form>
+    <div id="chipRow" class="chip-row"></div>
+  </section>
+
+  <main class="main-shell">
+    <div id="searchBanner" class="study-banner hidden">
+      <div id="searchBannerText" class="banner-text"></div>
+      <div class="banner-controls">
+        <select id="searchSortSelect">
+          <option value="relevance">Best Match (Personalized)</option>
+          <option value="newest">Year ↓ (Newest First)</option>
+          <option value="oldest">Year ↑ (Oldest First)</option>
+          <option value="cited">Most Cited Classics</option>
+        </select>
+        <button id="pinKwBtn" class="tool-btn" type="button">+ Pin</button>
+        <button id="askAiSearchBtn" class="tool-btn" type="button">✦ Synthesize</button>
+        <button id="backFeedBtn" class="tool-btn" type="button">✕ Feed</button>
+      </div>
+    </div>
+
+    <div id="relatedRow" class="related-row hidden">
+      <span class="sub">Related:</span>
+      <div id="relatedChips" class="chip-row inline"></div>
+    </div>
+
+    <section id="featuredSection" class="feed-section">
+      <div class="section-head">
+        <h2>Featured Highlights</h2>
+      </div>
+      <hr class="editorial-rule" />
+      <div id="featuredGrid" class="card-grid"></div>
+    </section>
+
+    <section class="feed-section">
+      <div class="section-head">
+        <div class="section-head-left">
+          <h2 id="listHeading">Latest Journal Articles</h2>
+          <span id="listCount" class="sub"></span>
+        </div>
+        <div class="section-head-right">
+          <div id="topPagination" class="pagination-inline hidden"></div>
+          <button id="exportBibBtn" class="tool-btn" type="button">Export .bib ↓</button>
+        </div>
+      </div>
+      <hr class="editorial-rule" />
+
+      <div id="feedFilterBar" class="filter-bar">
+        <select id="feedSortSelect">
+          <option value="relevant">Relevant &amp; Recent</option>
+          <option value="for_you">For You (Local AI)</option>
+          <option value="latest">Latest Published</option>
+        </select>
+        <select id="journalFilterSelect">
+          <option value="">All Top Journals</option>
+        </select>
+        <input id="localFilterInput" type="text" placeholder="Filter loaded articles…" />
+      </div>
+
+      <div id="articlesGrid" class="card-grid"></div>
+      <div id="bottomPagination" class="pagination-bar hidden"></div>
+    </section>
+  </main>
+
+  <!-- Inline Slide-Over AI Research Assistant (stays inside this webpage) -->
+  <aside id="aiDrawer" class="ai-drawer hidden" aria-label="Inline AI Research Assistant">
+    <div class="drawer-head">
+      <div>
+        <h3>✦ Inline Research AI</h3>
+        <span id="aiModeBadge" class="sub">Built-in Local AI (Offline)</span>
+      </div>
+      <div class="drawer-head-btns">
+        <button id="aiConfigShortcut" class="tool-btn" type="button">⚙ Provider</button>
+        <button id="closeAiDrawer" class="tool-btn" type="button">✕</button>
+      </div>
+    </div>
+
+    <div class="ai-quick-actions">
+      <button class="chip-btn" data-ai-prompt="summarize" type="button">Summarize visible papers</button>
+      <button class="chip-btn" data-ai-prompt="methods" type="button">Key methods &amp; regions</button>
+      <button class="chip-btn" data-ai-prompt="next" type="button">Suggest next searches</button>
+    </div>
+
+    <div id="aiMessages" class="ai-messages"></div>
+
+    <form id="aiChatForm" class="ai-input-row">
+      <input id="aiChatInput" type="text" placeholder="Ask about these papers or request search ideas…" />
+      <button id="aiSendBtn" class="primary-btn" type="submit">Send</button>
+    </form>
+  </aside>
+
+  <!-- Setup Modal -->
+  <div id="setupModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>⚙ ResearchPulse Setup</h3>
+        <button id="closeSetupBtn" class="tool-btn" type="button">✕</button>
+      </div>
+
+      <div class="modal-tabs">
+        <button class="tab-btn active" data-tab="ai" type="button">AI Provider</button>
+        <button class="tab-btn" data-tab="search" type="button">Search &amp; Sources</button>
+        <button class="tab-btn" data-tab="data" type="button">Profile &amp; History</button>
+      </div>
+
+      <div id="tab-ai" class="tab-pane">
+        <label class="field-lbl" for="aiProviderSelect">Inline AI Provider (runs directly inside this page):</label>
+        <div class="inline-row">
+          <select id="aiProviderSelect">
+            <option value="local">Built-in Local AI (Free, Offline, No Key)</option>
+            <option value="gemini">Google Gemini (Free API Key)</option>
+            <option value="openai">OpenAI (GPT)</option>
+            <option value="claude">Anthropic (Claude)</option>
+            <option value="grok">xAI (Grok)</option>
+            <option value="ollama">Local Ollama (Free Open-Source LLM)</option>
+          </select>
+          <a id="aiGetKeyLink" class="tool-btn hidden" target="_blank" rel="noopener">Get Key ↗</a>
+        </div>
+        <p id="aiProviderHelp" class="help-text"></p>
+
+        <div id="aiKeyGroup" class="hidden">
+          <label class="field-lbl" for="aiKeyInput">API Key (saved only in this browser's localStorage):</label>
+          <input id="aiKeyInput" type="password" placeholder="Paste API key here" />
+        </div>
+
+        <div id="aiModelGroup" class="hidden">
+          <label class="field-lbl" for="aiModelInput">Model Name:</label>
+          <input id="aiModelInput" type="text" list="aiModelPresets" />
+          <datalist id="aiModelPresets"></datalist>
+        </div>
+
+        <div id="aiBaseGroup" class="hidden">
+          <label class="field-lbl" for="aiBaseInput">Ollama Base URL (requires OLLAMA_ORIGINS=*):</label>
+          <input id="aiBaseInput" type="text" placeholder="http://localhost:11434" />
+        </div>
+
+        <div class="inline-row" style="margin-top: 10px;">
+          <button id="testAiBtn" class="tool-btn" type="button">Test Connection</button>
+          <button id="saveAiBtn" class="primary-btn" type="button">Save AI Settings</button>
+        </div>
+        <p id="aiTestStatus" class="help-text"></p>
+      </div>
+
+      <div id="tab-search" class="tab-pane hidden">
+        <label class="check-row">
+          <input id="useOpenAlexCb" type="checkbox" checked />
+          <span>Use OpenAlex alongside Crossref (uncheck for Crossref-only, zero OpenAlex quota)</span>
+        </label>
+        <label class="field-lbl" for="oaKeyInput">OpenAlex API Key (optional — free 10× quota at openalex.org/settings/api):</label>
+        <input id="oaKeyInput" type="password" placeholder="optional" />
+        <label class="field-lbl" for="quickKwInput">Pinned Keywords (comma-separated):</label>
+        <input id="quickKwInput" type="text" />
+        <div class="inline-row" style="margin-top: 10px;">
+          <button id="saveSearchPrefsBtn" class="primary-btn" type="button">Save Search Preferences</button>
+        </div>
+      </div>
+
+      <div id="tab-data" class="tab-pane hidden">
+        <p class="help-text">
+          Your saved papers, past searches, and learned Hot Reading profile stay strictly in your browser (localStorage).
+        </p>
+        <div class="inline-row">
+          <button id="exportBibModalBtn" class="tool-btn" type="button">Export Saved .bib ↓</button>
+          <button id="clearHistoryBtn" class="tool-btn" type="button">Reset Reading History</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
