@@ -136,9 +136,8 @@
     prefs: DEFAULT_PREFS(),
     saved: {},
     read: {},
-    highlights: {},
     activity: [],
-    mode: "feed", // "feed" | "saved" | "highlights" | "search"
+    mode: "feed", // "feed" | "saved" | "search"
     feedPage: 1,
     feedSort: "relevant",
     feedJournal: "",
@@ -148,7 +147,8 @@
     searchPage: 1,
     searchData: null,
     visibleItems: [],
-    hlTargetPaper: null,
+    pointingAnchor: null,
+    pointingPapers: [],
   };
 
   function loadUserProfileData(displayName) {
@@ -161,19 +161,14 @@
       known.push(cleanName);
       saveJSON("rp_users_v1", known);
     }
-    // Migrate legacy single-user keys on first load for Guest
     const legacyPrefs = slug === "guest" ? loadJSON("rp_prefs_v1", null) : null;
     state.prefs = Object.assign(DEFAULT_PREFS(), loadJSON(profileKey(slug, "prefs"), legacyPrefs || {}));
     state.saved = loadJSON(profileKey(slug, "saved"), slug === "guest" ? loadJSON("rp_saved_v1", {}) : {});
     state.read = loadJSON(profileKey(slug, "read"), slug === "guest" ? loadJSON("rp_read_v1", {}) : {});
-    state.highlights = loadJSON(profileKey(slug, "highlights"), {});
     state.activity = loadJSON(profileKey(slug, "activity"), slug === "guest" ? loadJSON("rp_activity_v1", []) : []);
   }
   function persistField(field, val) {
     saveJSON(profileKey(slugUser(state.user), field), val);
-  }
-  function countAllHighlights() {
-    return Object.values(state.highlights).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
   }
 
   function loadJSON(key, fallback) {
@@ -850,7 +845,6 @@
       state.mode = "feed";
       state.feedPage = 1;
       $("savedBtn").classList.remove("active");
-      $("highlightsBtn").classList.remove("active");
       renderAll();
     });
     const pinned = state.prefs.quickKeywords || [];
@@ -901,19 +895,6 @@
       card.appendChild(au);
     }
 
-    const paperHls = state.highlights[cid] || [];
-    if (paperHls.length) {
-      const strip = document.createElement("div");
-      strip.className = "hl-badge-strip";
-      for (const h of paperHls.slice(0, 2)) {
-        const sn = document.createElement("div");
-        sn.className = `hl-snippet ${h.color || "yellow"}`;
-        sn.textContent = `“${(h.quote || "").slice(0, 110)}${(h.quote || "").length > 110 ? "…" : ""}”`;
-        strip.appendChild(sn);
-      }
-      card.appendChild(strip);
-    }
-
     const metaRow = document.createElement("div");
     metaRow.className = "paper-meta-row";
     const bits = [paper.journal || "Preprint", (paper.pub_date || "").slice(0, 10)];
@@ -926,13 +907,13 @@
     const acts = document.createElement("div");
     acts.className = "paper-actions";
 
-    const hlBtn = document.createElement("button");
-    hlBtn.type = "button";
-    hlBtn.className = `mini-btn${paperHls.length ? " starred" : ""}`;
-    hlBtn.textContent = paperHls.length ? `🖍 ${paperHls.length}` : "🖍";
-    hlBtn.title = "Highlight passage & add note (trains your personal AI)";
-    hlBtn.addEventListener("click", () => openHighlightModal(paper, cid));
-    acts.appendChild(hlBtn);
+    const linkBtn = document.createElement("button");
+    linkBtn.type = "button";
+    linkBtn.className = "mini-btn";
+    linkBtn.textContent = "🔗";
+    linkBtn.title = "Show citing & linked papers pointing to this research in the right rail";
+    linkBtn.addEventListener("click", () => loadPointingResearch(paper));
+    acts.appendChild(linkBtn);
 
     const aiBtn = document.createElement("button");
     aiBtn.type = "button";
@@ -973,6 +954,7 @@
     }
     persistField("saved", state.saved);
     renderAll();
+    if (state.feed.featured?.length) loadPointingResearch(state.feed.featured[0]);
   }
 
   function renderPagination(curPage, maxPage, hasNext, onGoto) {
@@ -1011,26 +993,18 @@
 
   function renderAll() {
     $("savedBtn").textContent = `Saved ★ (${Object.keys(state.saved).length})`;
-    $("highlightsBtn").textContent = `🖍 Highlights (${countAllHighlights()})`;
     $("accountBtn").textContent = state.user && state.user !== "Guest" ? `👤 ${state.user}` : "👤 Sign In";
     $("aiModeBadge").textContent = `${AI_PROVIDERS[state.prefs.aiProvider]?.label || "Local AI"}${state.prefs.aiProvider !== "local" ? ` · ${state.prefs.aiModel}` : ""}`;
     renderChips();
 
     const isSearch = state.mode === "search";
     const isSaved = state.mode === "saved";
-    const isHighlights = state.mode === "highlights";
     $("searchBanner").classList.toggle("hidden", !isSearch);
-    $("relatedRow").classList.toggle("hidden", !isSearch || !state.searchData?.items?.length);
-    $("featuredSection").classList.toggle("hidden", isSearch || isSaved || isHighlights || !state.feed.featured?.length);
-    $("feedFilterBar").classList.toggle("hidden", isSearch || isHighlights);
+    $("featuredSection").classList.toggle("hidden", isSearch || isSaved || !state.feed.featured?.length);
+    $("feedFilterBar").classList.toggle("hidden", isSearch);
 
     const grid = $("articlesGrid");
     grid.innerHTML = "";
-
-    if (isHighlights) {
-      renderHighlightsView(grid);
-      return;
-    }
 
     if (isSearch) {
       const d = state.searchData;
@@ -1039,6 +1013,7 @@
         $("listCount").textContent = "";
         grid.innerHTML = `<div class="empty-state">Searching published manuscripts…</div>`;
         renderPagination(1, 1, false, () => {});
+        renderDiscoveryRail();
         return;
       }
       const items = d.items || [];
@@ -1054,18 +1029,6 @@
         ? `· ${items.length} shown (Page ${d.page} · ~${d.totalCount.toLocaleString()} matches)`
         : `· ${items.length} manuscripts on Page ${d.page}`;
 
-      const relBox = $("relatedChips");
-      relBox.innerHTML = "";
-      const rel = suggestRelatedKeywords(d.effectiveQuery, items, 4);
-      $("relatedRow").classList.toggle("hidden", !rel.length);
-      for (const r of rel) {
-        const b = document.createElement("button");
-        b.className = "chip-btn";
-        b.textContent = r;
-        b.addEventListener("click", () => triggerSearch(r, 1));
-        relBox.appendChild(b);
-      }
-
       if (!items.length) {
         grid.innerHTML = `<div class="empty-state">No published manuscripts matched this query.</div>`;
       } else {
@@ -1075,6 +1038,7 @@
         ? Math.max(d.page, Math.min(25, Math.ceil(d.totalCount / PAGE_SIZE)))
         : Math.min(25, Math.max(d.page + (d.hasNext ? 4 : 0), d.hasNext ? 5 : d.page));
       renderPagination(d.page, maxP, d.hasNext, (pg) => triggerSearch(state.searchQuery, pg));
+      renderDiscoveryRail();
       return;
     }
 
@@ -1121,6 +1085,7 @@
       renderAll();
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
+    renderDiscoveryRail();
   }
 
   async function triggerSearch(query, page = 1) {
@@ -1132,7 +1097,6 @@
     state.searchData = null;
     $("searchInput").value = q;
     $("savedBtn").classList.remove("active");
-    $("highlightsBtn").classList.remove("active");
     if (page === 1) logActivity("search", q, "");
     renderAll();
 
@@ -1142,6 +1106,7 @@
       state.searchData = data;
       renderAll();
       window.scrollTo({ top: 0, behavior: "smooth" });
+      if (data.items?.length) loadPointingResearch(data.items[0]);
     }
   }
 
@@ -1170,164 +1135,143 @@
     pending.textContent = res.text;
   }
 
-  /* ---------------- Highlights & Annotations (Glasp/Weava-style) ---------------- */
-  const HL_LABELS = { yellow: "🟡 Key Finding", green: "🟢 Method / Data", blue: "🔵 Region / Model", pink: "🩷 Caveat / Question" };
+  /* ---------------- Right Discovery Rail: Pointing & Interesting Research ---------------- */
+  function buildRailItem(paper) {
+    const cid = paper.canonical_id || paper.doi || normTitleKey(paper.title);
+    const url = paper.url || (paper.doi ? `https://doi.org/${paper.doi}` : `https://scholar.google.com/scholar?q=${encodeURIComponent(paper.title)}`);
+    const box = document.createElement("div");
+    box.className = "rail-item";
 
-  function openHighlightModal(paper, cid) {
-    state.hlTargetPaper = { paper, cid };
-    $("hlPaperTitle").textContent = `${paper.title} (${paper.journal || "Preprint"}, ${(paper.pub_date || "").slice(0, 4)})`;
-    $("hlAbstractBox").textContent = paper.abstract || "(No abstract provided by publisher for this record — paste or type a quote below.)";
-    $("hlCustomQuote").value = "";
-    $("hlNoteInput").value = "";
-    renderModalHighlights(cid);
-    $("highlightModal").classList.remove("hidden");
+    const a = document.createElement("a");
+    a.className = "rail-item-title";
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = paper.title || "Untitled";
+    a.addEventListener("click", () => onPaperOpen(paper, cid));
+    box.appendChild(a);
+
+    const meta = document.createElement("div");
+    meta.className = "rail-item-meta";
+    const bits = [(paper.journal || "Preprint").slice(0, 26), (paper.pub_date || "").slice(0, 4)];
+    if (paper.cited_by_count > 0) bits.push(`Cited ${paper.cited_by_count}`);
+    const span = document.createElement("span");
+    span.textContent = bits.filter(Boolean).join(" · ");
+    meta.appendChild(span);
+
+    const isStarred = Boolean(state.saved[cid]);
+    const sb = document.createElement("button");
+    sb.type = "button";
+    sb.className = `mini-btn${isStarred ? " starred" : ""}`;
+    sb.textContent = isStarred ? "★" : "☆";
+    sb.title = isStarred ? "Saved" : "Save paper";
+    sb.addEventListener("click", () => toggleSave(paper, cid));
+    meta.appendChild(sb);
+
+    box.appendChild(meta);
+    return box;
   }
 
-  function renderModalHighlights(cid) {
-    const box = $("hlExistingList");
+  async function loadPointingResearch(anchorPaper) {
+    if (!anchorPaper) return;
+    state.pointingAnchor = anchorPaper;
+    $("pointingSub").textContent = `Citing / linked to: ${(anchorPaper.title || "").slice(0, 52)}…`;
+    $("pointingList").innerHTML = `<span class="sub">Finding citing &amp; connected papers…</span>`;
+
+    const anchorTitleKey = normTitleKey(anchorPaper.title || "");
+    const results = [];
+
+    // 1. Try OpenAlex citing works when enabled and DOI is known
+    if (state.prefs.useOpenAlex && anchorPaper.doi) {
+      const keyQ = state.prefs.openAlexKey ? `&api_key=${encodeURIComponent(state.prefs.openAlexKey)}` : "";
+      const workJ = await safeFetchJson(`https://api.openalex.org/works/https://doi.org/${encodeURIComponent(anchorPaper.doi)}?select=id,cited_by_api_url${keyQ}`);
+      if (workJ?.cited_by_api_url) {
+        const citeJ = await safeFetchJson(`${workJ.cited_by_api_url}&sort=cited_by_count:desc&per-page=10${keyQ}`);
+        for (const w of citeJ?.results || []) {
+          const p = parseOpenAlex(w);
+          if (isAcceptableManuscript(p) && normTitleKey(p.title) !== anchorTitleKey) results.push(p);
+        }
+      }
+    }
+
+    // 2. Fallback / supplement via Crossref title-keyword similarity (works in Crossref-only mode too)
+    if (results.length < 5) {
+      const keyTerms = tokenize(anchorPaper.title || "").slice(0, 6).join(" ");
+      if (keyTerms) {
+        const crTypes = "type:journal-article,type:book-chapter,type:posted-content,type:monograph";
+        const crJ = await safeFetchJson(`https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(keyTerms)}&filter=${crTypes}&sort=relevance&order=desc&rows=12`);
+        for (const it of crJ?.message?.items || []) {
+          const p = parseCrossref(it);
+          if (isAcceptableManuscript(p) && normTitleKey(p.title) !== anchorTitleKey) results.push(p);
+        }
+      }
+    }
+
+    state.pointingPapers = deduplicatePapers(results).slice(0, 5);
+    renderPointingRail();
+  }
+
+  function renderPointingRail() {
+    const box = $("pointingList");
     box.innerHTML = "";
-    const list = state.highlights[cid] || [];
-    if (!list.length) {
-      box.innerHTML = `<span class="sub">No highlights saved for this paper yet.</span>`;
+    if (!state.pointingPapers.length) {
+      box.innerHTML = `<span class="sub">Run a Research Search or click <b>🔗</b> on any paper to see citing &amp; closely linked research.</span>`;
       return;
     }
-    for (const h of list) {
-      const row = document.createElement("div");
-      row.className = `hl-item ${h.color || "yellow"}`;
-      row.innerHTML = `<div class="hl-item-head"><span>${HL_LABELS[h.color] || "Highlight"}</span></div>`;
-      const del = document.createElement("button");
-      del.className = "mini-btn";
-      del.textContent = "Delete";
-      del.addEventListener("click", () => {
-        state.highlights[cid] = (state.highlights[cid] || []).filter((x) => x.id !== h.id);
-        if (!state.highlights[cid].length) delete state.highlights[cid];
-        persistField("highlights", state.highlights);
-        renderModalHighlights(cid);
-        renderAll();
-      });
-      row.querySelector(".hl-item-head").appendChild(del);
-      const qEl = document.createElement("div");
-      qEl.textContent = `“${h.quote}”`;
-      row.appendChild(qEl);
-      if (h.note) {
-        const nEl = document.createElement("div");
-        nEl.className = "hl-note";
-        nEl.textContent = `Note: ${h.note}`;
-        row.appendChild(nEl);
-      }
-      box.appendChild(row);
-    }
+    state.pointingPapers.forEach((p) => box.appendChild(buildRailItem(p)));
   }
 
-  function addHighlight(color) {
-    if (!state.hlTargetPaper) return;
-    const { paper, cid } = state.hlTargetPaper;
-    const sel = (window.getSelection()?.toString() || "").trim();
-    const custom = $("hlCustomQuote").value.trim();
-    const quote = custom || sel || (paper.title || "");
-    const note = $("hlNoteInput").value.trim();
-    if (!quote) return;
-    const entry = {
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      color,
-      quote: quote.slice(0, 600),
-      note: note.slice(0, 400),
-      paperTitle: paper.title || "",
-      paperUrl: paper.url || (paper.doi ? `https://doi.org/${paper.doi}` : ""),
-      journal: paper.journal || "Preprint",
-      year: (paper.pub_date || "").slice(0, 4),
-      ts: Date.now(),
-    };
-    if (!state.highlights[cid]) state.highlights[cid] = [];
-    state.highlights[cid].unshift(entry);
-    // Auto-save highlighted papers and strongly train Local AI on the highlighted passage
-    if (!state.saved[cid]) {
-      state.saved[cid] = paper;
-      persistField("saved", state.saved);
-    }
-    persistField("highlights", state.highlights);
-    logActivity("highlight", "", `${paper.title || ""} ${quote} ${note}`);
-    $("hlCustomQuote").value = "";
-    $("hlNoteInput").value = "";
-    renderModalHighlights(cid);
-    renderAll();
-  }
+  function renderDiscoveryRail() {
+    renderPointingRail();
 
-  function renderHighlightsView(grid) {
-    const entries = Object.entries(state.highlights).filter(([, arr]) => Array.isArray(arr) && arr.length);
-    const total = countAllHighlights();
-    $("listHeading").textContent = `🖍 ${state.user}'s Highlights & Notes`;
-    $("listCount").textContent = `· ${total} highlights across ${entries.length} papers`;
-    renderPagination(1, 1, false, () => {});
-    if (!entries.length) {
-      grid.innerHTML = `<div class="empty-state">No highlights yet. Click <b>🖍</b> on any paper card to highlight key findings, methods, or caveats.</div>`;
-      return;
-    }
-    const bar = document.createElement("div");
-    bar.className = "hl-view-card";
-    const copyBtn = document.createElement("button");
-    copyBtn.className = "primary-btn";
-    copyBtn.style.alignSelf = "flex-start";
-    copyBtn.textContent = "Copy All Highlights as Markdown";
-    copyBtn.addEventListener("click", () => {
-      const md = entries.map(([, list]) => {
-        const first = list[0];
-        const lines = [`### [${first.paperTitle}](${first.paperUrl}) (${first.journal}, ${first.year})`];
-        for (const h of list) {
-          lines.push(`- **${HL_LABELS[h.color] || "Highlight"}:** “${h.quote}”${h.note ? ` — *${h.note}*` : ""}`);
-        }
-        return lines.join("\n");
-      }).join("\n\n");
-      navigator.clipboard?.writeText(md);
-      copyBtn.textContent = "✓ Copied Markdown!";
-      setTimeout(() => { copyBtn.textContent = "Copy All Highlights as Markdown"; }, 1800);
-    });
-    bar.appendChild(copyBtn);
-    grid.appendChild(bar);
+    // Panel 2: "You Might Find Interesting" (personalized from Daily Feed excluding visible items)
+    const visibleKeys = new Set((state.visibleItems || []).map((p) => normTitleKey(p.title)));
+    const prof = buildUserProfile();
+    const queryFeats = state.searchQuery ? extractFeatures(state.searchQuery) : new Map();
+    const candidates = (state.feed.latest || []).filter((p) => !visibleKeys.has(normTitleKey(p.title)));
+    const ranked = candidates
+      .map((p) => {
+        const f = extractFeatures(`${p.title} ${p.abstract} ${p.journal}`);
+        const uSim = cosineSim(prof, f);
+        const qSim = cosineSim(queryFeats, f);
+        const sc = uSim * 70 + qSim * 55 + (p.score || 0) * 0.25 + (state.read[p.canonical_id] ? -12 : 4);
+        return { p, sc };
+      })
+      .sort((a, b) => b.sc - a.sc)
+      .slice(0, 5)
+      .map((x) => x.p);
 
-    for (const [cid, list] of entries) {
-      const first = list[0];
-      const card = document.createElement("div");
-      card.className = "hl-view-card";
-      const head = document.createElement("a");
-      head.className = "paper-title";
-      head.href = first.paperUrl || "#";
-      head.target = "_blank";
-      head.rel = "noopener";
-      head.textContent = `${first.paperTitle} (${first.journal}, ${first.year})`;
-      card.appendChild(head);
-      for (const h of list) {
-        const item = document.createElement("div");
-        item.className = `hl-item ${h.color || "yellow"}`;
-        item.innerHTML = `<div class="hl-item-head"><span>${HL_LABELS[h.color] || "Highlight"}</span></div>`;
-        const del = document.createElement("button");
-        del.className = "mini-btn";
-        del.textContent = "Remove";
-        del.addEventListener("click", () => {
-          state.highlights[cid] = (state.highlights[cid] || []).filter((x) => x.id !== h.id);
-          if (!state.highlights[cid].length) delete state.highlights[cid];
-          persistField("highlights", state.highlights);
-          renderAll();
-        });
-        item.querySelector(".hl-item-head").appendChild(del);
-        const qEl = document.createElement("div");
-        qEl.textContent = `“${h.quote}”`;
-        item.appendChild(qEl);
-        if (h.note) {
-          const nEl = document.createElement("div");
-          nEl.className = "hl-note";
-          nEl.textContent = `Note: ${h.note}`;
-          item.appendChild(nEl);
-        }
-        card.appendChild(item);
-      }
-      grid.appendChild(card);
+    const intBox = $("interestingList");
+    intBox.innerHTML = "";
+    $("interestingSub").textContent = state.activity.length
+      ? `Personalized for ${state.user} from your reading`
+      : "Top picks from your tracked journals";
+    if (!ranked.length) {
+      intBox.innerHTML = `<span class="sub">Browse or search papers to train personalized recommendations.</span>`;
+    } else {
+      ranked.forEach((p) => intBox.appendChild(buildRailItem(p)));
+    }
+
+    // Panel 3: "Explore Related Concepts"
+    const relBox = $("relatedChips");
+    relBox.innerHTML = "";
+    const srcPapers = state.visibleItems.length ? state.visibleItems : (state.feed.latest || []).slice(0, 20);
+    const rel = suggestRelatedKeywords(state.searchQuery || "", srcPapers, 6);
+    const hot = inferHotReading(new Set(rel.map((x) => x.toLowerCase())), 3);
+    const allPivots = [...rel, ...hot].slice(0, 8);
+    for (const r of allPivots) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip-btn";
+      b.textContent = r;
+      b.addEventListener("click", () => triggerSearch(r, 1));
+      relBox.appendChild(b);
     }
   }
 
   /* ---------------- Account Profiles & Private GitHub Gist Cloud Sync ---------------- */
   function openAccountModal() {
-    $("activeAccountSummary").textContent = `Signed in as: ${state.user} · ${Object.keys(state.saved).length} saved papers · ${countAllHighlights()} highlights · ${state.activity.length} activity events`;
+    $("activeAccountSummary").textContent = `Signed in as: ${state.user} · ${Object.keys(state.saved).length} saved papers · ${state.activity.length} reading events`;
     $("profileNameInput").value = state.user === "Guest" ? "" : state.user;
     $("gistTokenInput").value = state.prefs.gistToken || "";
     $("gistSyncStatus").textContent = state.prefs.gistId ? `Linked private Gist: ${state.prefs.gistId}` : "";
@@ -1350,8 +1294,8 @@
 
   function buildProfileSnapshot() {
     const safePrefs = { ...state.prefs };
-    delete safePrefs.gistToken; // never upload GitHub token into Gist
-    delete safePrefs.aiKey;     // keep AI keys local to each device
+    delete safePrefs.gistToken;
+    delete safePrefs.aiKey;
     return {
       version: 1,
       user: state.user,
@@ -1359,7 +1303,6 @@
       prefs: safePrefs,
       saved: state.saved,
       read: state.read,
-      highlights: state.highlights,
       activity: state.activity.slice(0, 200),
     };
   }
@@ -1369,14 +1312,13 @@
     if (snap.prefs) state.prefs = Object.assign(DEFAULT_PREFS(), state.prefs, snap.prefs);
     if (snap.saved) state.saved = snap.saved;
     if (snap.read) state.read = snap.read;
-    if (snap.highlights) state.highlights = snap.highlights;
     if (Array.isArray(snap.activity)) state.activity = snap.activity;
     persistField("prefs", state.prefs);
     persistField("saved", state.saved);
     persistField("read", state.read);
-    persistField("highlights", state.highlights);
     persistField("activity", state.activity);
     renderAll();
+    if (state.feed.featured?.length) loadPointingResearch(state.feed.featured[0]);
   }
 
   async function syncToPrivateGist(direction) {
@@ -1406,7 +1348,7 @@
         applyProfileSnapshot(JSON.parse(content));
         state.prefs.gistId = gistId;
         persistField("prefs", state.prefs);
-        $("gistSyncStatus").textContent = `✓ Pulled ${Object.keys(state.saved).length} saved papers & ${countAllHighlights()} highlights.`;
+        $("gistSyncStatus").textContent = `✓ Pulled ${Object.keys(state.saved).length} saved papers & profile.`;
       } else {
         const body = { description: `ResearchPulse Sync (${state.user})`, public: false, files: { [filename]: { content: JSON.stringify(buildProfileSnapshot(), null, 2) } } };
         const url = gistId ? `https://api.github.com/gists/${gistId}` : "https://api.github.com/gists";
@@ -1494,14 +1436,7 @@
     $("savedBtn").addEventListener("click", () => {
       state.mode = state.mode === "saved" ? "feed" : "saved";
       $("savedBtn").classList.toggle("active", state.mode === "saved");
-      $("highlightsBtn").classList.remove("active");
       state.feedPage = 1;
-      renderAll();
-    });
-    $("highlightsBtn").addEventListener("click", () => {
-      state.mode = state.mode === "highlights" ? "feed" : "highlights";
-      $("highlightsBtn").classList.toggle("active", state.mode === "highlights");
-      $("savedBtn").classList.remove("active");
       renderAll();
     });
     $("accountBtn").addEventListener("click", openAccountModal);
@@ -1535,10 +1470,6 @@
         $("gistSyncStatus").textContent = "Invalid profile JSON file.";
       }
       e.target.value = "";
-    });
-    $("closeHighlightBtn").addEventListener("click", () => $("highlightModal").classList.add("hidden"));
-    document.querySelectorAll("[data-hl-color]").forEach((btn) => {
-      btn.addEventListener("click", () => addHighlight(btn.dataset.hlColor));
     });
     $("themeBtn").addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "slate" ? "paper" : "slate";
@@ -1642,6 +1573,7 @@
       $("syncStatus").textContent = "Live Research Search Ready";
     }
     renderAll();
+    if (state.feed.featured?.length) loadPointingResearch(state.feed.featured[0]);
   }
 
   document.addEventListener("DOMContentLoaded", init);

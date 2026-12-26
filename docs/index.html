@@ -8,99 +8,132 @@
 </head>
 <body>
   <header class="masthead">
-    <div class="brand">
-      <h1>ResearchPulse</h1>
-      <span id="syncStatus" class="sub">Loading daily brief…</span>
-    </div>
-    <div class="mast-actions">
-      <button id="highlightsBtn" class="tool-btn" type="button">🖍 Highlights (0)</button>
-      <button id="savedBtn" class="tool-btn" type="button">Saved ★ (0)</button>
-      <button id="aiDrawerBtn" class="primary-btn" type="button">✦ AI Assistant</button>
-      <button id="accountBtn" class="tool-btn" type="button" title="Switch Profile or Cloud Sync">👤 Sign In</button>
-      <button id="themeBtn" class="tool-btn" type="button" title="Toggle Day / Night">☾</button>
-      <button id="setupBtn" class="tool-btn" type="button">⚙ Setup</button>
+    <div class="masthead-inner">
+      <div class="brand">
+        <div class="brand-row">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <h1>ResearchPulse</h1>
+        </div>
+        <span id="syncStatus" class="sub">Loading daily brief…</span>
+      </div>
+      <div class="mast-actions">
+        <button id="savedBtn" class="tool-btn" type="button">Saved ★ (0)</button>
+        <button id="aiDrawerBtn" class="primary-btn" type="button">✦ AI Assistant</button>
+        <button id="accountBtn" class="tool-btn" type="button" title="Switch Profile or Cloud Sync">👤 Sign In</button>
+        <button id="themeBtn" class="tool-btn" type="button" title="Toggle Day / Night">☾</button>
+        <button id="setupBtn" class="tool-btn" type="button">⚙ Setup</button>
+      </div>
     </div>
   </header>
 
-  <section class="search-bar-wrap">
-    <form id="searchForm" class="search-row" autocomplete="off">
-      <input
-        id="searchInput"
-        type="text"
-        placeholder="Research Search (e.g., LgQ tomography, Thermochemical modelling, Zhao 2013 Tibet EPSL, crustal Lg kennet)"
-      />
-      <select id="scopeSelect" title="Research Field Scope">
-        <option value="19" selected>Earth &amp; Planetary</option>
-        <option value="all">All Research Fields</option>
-        <option value="31">Physics &amp; Astronomy</option>
-        <option value="17">Computer Science</option>
-        <option value="23">Environmental Science</option>
-        <option value="22">Engineering</option>
-        <option value="16">Chemistry</option>
-      </select>
-      <button id="searchBtn" class="primary-btn" type="submit">Research Search</button>
-    </form>
-    <div id="chipRow" class="chip-row"></div>
+  <section class="hero-search-wrap">
+    <div class="hero-inner">
+      <form id="searchForm" class="search-row" autocomplete="off">
+        <input
+          id="searchInput"
+          type="text"
+          placeholder="Research Search — e.g., LgQ tomography, Thermochemical modelling, Zhao 2013 Tibet EPSL, crustal Lg kennet"
+        />
+        <select id="scopeSelect" title="Research Field Scope">
+          <option value="19" selected>Earth &amp; Planetary</option>
+          <option value="all">All Research Fields</option>
+          <option value="31">Physics &amp; Astronomy</option>
+          <option value="17">Computer Science</option>
+          <option value="23">Environmental Science</option>
+          <option value="22">Engineering</option>
+          <option value="16">Chemistry</option>
+        </select>
+        <button id="searchBtn" class="primary-btn" type="submit">Research Search</button>
+      </form>
+      <div id="chipRow" class="chip-row"></div>
+    </div>
   </section>
 
-  <main class="main-shell">
-    <div id="searchBanner" class="study-banner hidden">
-      <div id="searchBannerText" class="banner-text"></div>
-      <div class="banner-controls">
-        <select id="searchSortSelect">
-          <option value="relevance">Best Match (Personalized)</option>
-          <option value="newest">Year ↓ (Newest First)</option>
-          <option value="oldest">Year ↑ (Oldest First)</option>
-          <option value="cited">Most Cited Classics</option>
-        </select>
-        <button id="pinKwBtn" class="tool-btn" type="button">+ Pin</button>
-        <button id="askAiSearchBtn" class="tool-btn" type="button">✦ Synthesize</button>
-        <button id="backFeedBtn" class="tool-btn" type="button">✕ Feed</button>
-      </div>
-    </div>
-
-    <div id="relatedRow" class="related-row hidden">
-      <span class="sub">Related:</span>
-      <div id="relatedChips" class="chip-row inline"></div>
-    </div>
-
-    <section id="featuredSection" class="feed-section">
-      <div class="section-head">
-        <h2>Featured Highlights</h2>
-      </div>
-      <hr class="editorial-rule" />
-      <div id="featuredGrid" class="card-grid"></div>
-    </section>
-
-    <section class="feed-section">
-      <div class="section-head">
-        <div class="section-head-left">
-          <h2 id="listHeading">Latest Journal Articles</h2>
-          <span id="listCount" class="sub"></span>
-        </div>
-        <div class="section-head-right">
-          <div id="topPagination" class="pagination-inline hidden"></div>
-          <button id="exportBibBtn" class="tool-btn" type="button">Export .bib ↓</button>
+  <div class="portal-layout">
+    <!-- LEFT MAIN COLUMN: What you are searching for / Daily Brief -->
+    <main class="portal-main">
+      <div id="searchBanner" class="study-banner hidden">
+        <div id="searchBannerText" class="banner-text"></div>
+        <div class="banner-controls">
+          <select id="searchSortSelect">
+            <option value="relevance">Best Match (Personalized)</option>
+            <option value="newest">Year ↓ (Newest First)</option>
+            <option value="oldest">Year ↑ (Oldest First)</option>
+            <option value="cited">Most Cited Classics</option>
+          </select>
+          <button id="pinKwBtn" class="tool-btn" type="button">+ Pin</button>
+          <button id="askAiSearchBtn" class="tool-btn" type="button">✦ Synthesize</button>
+          <button id="backFeedBtn" class="tool-btn" type="button">✕ Feed</button>
         </div>
       </div>
-      <hr class="editorial-rule" />
 
-      <div id="feedFilterBar" class="filter-bar">
-        <select id="feedSortSelect">
-          <option value="relevant">Relevant &amp; Recent</option>
-          <option value="for_you">For You (Local AI)</option>
-          <option value="latest">Latest Published</option>
-        </select>
-        <select id="journalFilterSelect">
-          <option value="">All Top Journals</option>
-        </select>
-        <input id="localFilterInput" type="text" placeholder="Filter loaded articles…" />
-      </div>
+      <section id="featuredSection" class="feed-section">
+        <div class="section-head">
+          <h2>Featured Highlights</h2>
+        </div>
+        <hr class="editorial-rule" />
+        <div id="featuredGrid" class="card-grid featured-grid"></div>
+      </section>
 
-      <div id="articlesGrid" class="card-grid"></div>
-      <div id="bottomPagination" class="pagination-bar hidden"></div>
-    </section>
-  </main>
+      <section class="feed-section">
+        <div class="section-head">
+          <div class="section-head-left">
+            <h2 id="listHeading">Latest Journal Articles</h2>
+            <span id="listCount" class="sub"></span>
+          </div>
+          <div class="section-head-right">
+            <div id="topPagination" class="pagination-inline hidden"></div>
+            <button id="exportBibBtn" class="tool-btn" type="button">Export .bib ↓</button>
+          </div>
+        </div>
+        <hr class="editorial-rule" />
+
+        <div id="feedFilterBar" class="filter-bar">
+          <select id="feedSortSelect">
+            <option value="relevant">Relevant &amp; Recent</option>
+            <option value="for_you">For You (Local AI)</option>
+            <option value="latest">Latest Published</option>
+          </select>
+          <select id="journalFilterSelect">
+            <option value="">All Top Journals</option>
+          </select>
+          <input id="localFilterInput" type="text" placeholder="Filter loaded articles…" />
+        </div>
+
+        <div id="articlesGrid" class="card-grid"></div>
+        <div id="bottomPagination" class="pagination-bar hidden"></div>
+      </section>
+    </main>
+
+    <!-- RIGHT DISCOVERY RAIL: Related / Citing Research & Personalized Picks -->
+    <aside class="discovery-rail" aria-label="Related & Recommended Research">
+      <section class="rail-card">
+        <div class="rail-head">
+          <h3 id="pointingHeading">🔗 Pointing to This Research</h3>
+          <span id="pointingSub" class="sub">Citing &amp; closely linked manuscripts</span>
+        </div>
+        <div id="pointingList" class="rail-list">
+          <p class="sub">Run a Research Search or click <b>🔗</b> on any paper to see citing &amp; connected works.</p>
+        </div>
+      </section>
+
+      <section class="rail-card">
+        <div class="rail-head">
+          <h3>✨ You Might Find Interesting</h3>
+          <span id="interestingSub" class="sub">Picked from your reading &amp; top journals</span>
+        </div>
+        <div id="interestingList" class="rail-list"></div>
+      </section>
+
+      <section id="pivotsCard" class="rail-card">
+        <div class="rail-head">
+          <h3>🧭 Explore Related Concepts</h3>
+          <span class="sub">One-click topic pivots</span>
+        </div>
+        <div id="relatedChips" class="chip-row inline"></div>
+      </section>
+    </aside>
+  </div>
 
   <!-- Inline Slide-Over AI Research Assistant (stays inside this webpage) -->
   <aside id="aiDrawer" class="ai-drawer hidden" aria-label="Inline AI Research Assistant">
@@ -138,7 +171,7 @@
       </div>
       <div class="tab-pane">
         <p id="activeAccountSummary" class="help-text"></p>
-        <label class="field-lbl" for="profileNameInput">Sign in / Create Personal Profile (each profile keeps its own Saved papers, Highlights, Hot Reading &amp; AI settings):</label>
+        <label class="field-lbl" for="profileNameInput">Sign in / Create Personal Profile (each profile keeps its own Saved papers, Reading History, Hot Reading &amp; AI settings):</label>
         <div class="inline-row">
           <input id="profileNameInput" type="text" placeholder="Enter your name or handle (e.g., Shirish)" />
           <button id="signInProfileBtn" class="primary-btn" type="button">Sign In / Switch</button>
@@ -152,7 +185,7 @@
         <p class="help-text">
           Create a classic token with only <code>gist</code> scope at
           <a href="https://github.com/settings/tokens/new?scopes=gist&description=ResearchPulse+Sync" target="_blank" rel="noopener">github.com/settings/tokens</a>
-          to sync your Saved papers, Highlights, and reading profile privately across devices.
+          to sync your Saved papers and reading profile privately across devices.
         </p>
         <input id="gistTokenInput" type="password" placeholder="ghp_... (optional, stored only in this browser)" />
         <div class="inline-row">
@@ -167,31 +200,6 @@
           <button id="importProfileJsonBtn" class="tool-btn" type="button">Import Profile .json ↑</button>
           <input id="importProfileFile" type="file" accept=".json" class="hidden" />
         </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Highlight & Note Modal (Glasp/Weava-style passage highlighter) -->
-  <div id="highlightModal" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3>🖍 Highlight &amp; Annotate</h3>
-        <button id="closeHighlightBtn" class="tool-btn" type="button">✕</button>
-      </div>
-      <div class="tab-pane">
-        <div id="hlPaperTitle" class="field-lbl"></div>
-        <p class="help-text">Select any text in the abstract below (or type a quote) and click a color to save a highlight. Highlighted passages strongly train your Local AI recommendations.</p>
-        <div id="hlAbstractBox" class="hl-abstract-box"></div>
-        <div class="inline-row">
-          <button class="hl-color-btn hl-yellow" data-hl-color="yellow" type="button">🟡 Key Finding</button>
-          <button class="hl-color-btn hl-green" data-hl-color="green" type="button">🟢 Method / Data</button>
-          <button class="hl-color-btn hl-blue" data-hl-color="blue" type="button">🔵 Region / Model</button>
-          <button class="hl-color-btn hl-pink" data-hl-color="pink" type="button">🩷 Caveat / Question</button>
-        </div>
-        <input id="hlCustomQuote" type="text" placeholder="Or paste/type a key quote from the paper…" />
-        <input id="hlNoteInput" type="text" placeholder="Add a personal PhD note (optional)…" />
-        <label class="field-lbl">Saved Highlights for This Paper:</label>
-        <div id="hlExistingList" class="hl-list"></div>
       </div>
     </div>
   </div>
@@ -264,7 +272,7 @@
 
       <div id="tab-data" class="tab-pane hidden">
         <p class="help-text">
-          Your saved papers, past searches, and learned Hot Reading profile stay strictly in your browser (localStorage).
+          Your saved papers, past searches, and learned Hot Reading profile stay strictly in your browser (localStorage) unless you push to a Private GitHub Gist.
         </p>
         <div class="inline-row">
           <button id="exportBibModalBtn" class="tool-btn" type="button">Export Saved .bib ↓</button>
