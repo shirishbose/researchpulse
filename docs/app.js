@@ -220,7 +220,7 @@
     return `https://media.springernature.com/m685/springer-static/image/art%3A${encodeURIComponent(doi)}/MediaObjects/${jnum}_20${yy}_${anum}_Fig1_HTML.png`;
   }
   function extractElsevierPii(url, altIds = []) {
-    const m = String(url || "").match(/pii\/(S[0-9X]{16})/i);
+    const m = String(url || "").match(/(?:pii\/|1-s2\.0-)(S[0-9X]{16})/i);
     if (m) return m[1].toUpperCase();
     for (const a of altIds || []) {
       if (/^S[0-9X]{16}$/i.test(String(a || ""))) return String(a).toUpperCase();
@@ -237,10 +237,11 @@
     if (paper.image_url) add(paper.image_url);
     const sp = springerFigUrl(paper.doi);
     if (sp) { add(sp); add(sp.replace(/\.png$/, ".jpg")); add(sp.replace(/\.png$/, ".webp")); }
-    const pii = paper.elsevier_pii || extractElsevierPii(paper.url);
+    const pii = paper.elsevier_pii || extractElsevierPii(paper.url) || extractElsevierPii(paper.image_url);
     if (pii) {
       add(`https://ars.els-cdn.com/content/image/1-s2.0-${pii}-ga1.jpg`);
       add(`https://ars.els-cdn.com/content/image/1-s2.0-${pii}-gr1.jpg`);
+      add(`https://ars.els-cdn.com/content/image/1-s2.0-${pii}-gr2.jpg`);
       add(`https://ars.els-cdn.com/content/image/1-s2.0-${pii}-fx1.jpg`);
     }
     return urls;
@@ -275,6 +276,7 @@
     const fallbackSvg = coverSvgDataUrl(paper);
     imgEl.loading = "lazy";
     imgEl.decoding = "async";
+    imgEl.referrerPolicy = "no-referrer";
     imgEl.alt = paper.title || "";
     let idx = 0;
     const tryNext = () => {
@@ -625,13 +627,112 @@
     }
   }
 
-  function scoreManuscriptGoogleStyle(paper, queryText, qTokens, userProf) {
+  const SENTENCE_FILLER = new Set([
+    "this", "that", "these", "those", "means", "mean", "ideal", "which", "requires", "require",
+    "required", "would", "could", "should", "might", "must", "have", "has", "had", "been",
+    "being", "difficulty", "difficult", "occurring", "occur", "occurs", "occurred", "beneath",
+    "under", "below", "above", "greater", "less", "more", "most", "than", "from", "with",
+    "without", "about", "into", "onto", "over", "very", "much", "many", "such", "here",
+    "there", "where", "when", "while", "although", "however", "therefore", "thus", "hence",
+    "because", "since", "between", "among", "during", "through", "within", "across", "around",
+    "likely", "unlikely", "possible", "probably", "suggests", "suggest", "indicates", "indicate",
+    "shows", "show", "demonstrate", "paper", "papers", "find", "talking", "want", "like",
+  ]);
+
+  function extractAdvancedQuery(raw) {
+    const clean = String(raw || "")
+      .replace(/[“”]/g, '"')
+      .replace(/[‘’]/g, "'")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    // 1. Extract explicit quoted phrases ("melt for crustal flow", "crustal flow")
+    const quotedPhrases = [];
+    const withoutQuotes = clean.replace(/"([^"]{2,90})"/g, (_, inner) => {
+      const p = inner.replace(/^[\s,;:.]+|[\s,;:.]+$/g, "").trim();
+      if (p) quotedPhrases.push(p);
+      return " ";
+    });
+
+    const words = clean.split(/\s+/).filter(Boolean);
+    const isSentence = words.length >= 8;
+
+    // 2. Extract quantitative thresholds like "7%", "5-10%", "100 km", "0.5 GPa"
+    const quantTerms = [];
+    for (const m of clean.matchAll(/\b\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*(?:%|wt%|vol%|km|gpa|mpa|ma|ga|hz)\b/gi)) {
+      const qv = m[0].replace(/\s+/g, "");
+      if (!quantTerms.includes(qv)) quantTerms.push(qv);
+    }
+
+    if (!isSentence) {
+      return {
+        raw: clean,
+        isSentence: false,
+        quotedPhrases,
+        quantTerms,
+        searchTerms: clean.replace(/"/g, "").trim(),
+        scholarQuery: quotedPhrases.length
+          ? [...quotedPhrases.map((p) => `"${p}"`), ...withoutQuotes.trim().split(/\s+/).filter(Boolean)].join(" ")
+          : clean,
+        label: "",
+      };
+    }
+
+    // 3. Long pasted sentence -> extract core scientific concepts + thresholds
+    const remTokens = (withoutQuotes.match(/[A-Za-z][A-Za-z0-9\-']*/g) || [])
+      .map((t) => t.replace(/^'+|'+$/g, ""))
+      .filter((t) => {
+        const tl = t.toLowerCase();
+        if (SENTENCE_FILLER.has(tl) || STOPWORDS.has(tl)) return false;
+        if (t.length <= 2 && !PHASE_TERMS.has(tl)) return false;
+        return true;
+      });
+
+    const uniqueRem = [];
+    const seen = new Set(quotedPhrases.flatMap((p) => p.toLowerCase().split(/\s+/)));
+    for (const t of remTokens) {
+      const tl = t.toLowerCase();
+      if (!seen.has(tl)) { seen.add(tl); uniqueRem.push(t); }
+    }
+
+    const coreParts = [...quotedPhrases, ...uniqueRem.slice(0, 6), ...quantTerms.slice(0, 2)];
+    const scholarParts = [
+      ...quotedPhrases.map((p) => `"${p}"`),
+      ...uniqueRem.slice(0, 5),
+      ...quantTerms.slice(0, 2).map((q) => `"${q}"`),
+    ];
+    return {
+      raw: clean,
+      isSentence: true,
+      quotedPhrases,
+      quantTerms,
+      searchTerms: coreParts.join(" ").trim() || clean,
+      scholarQuery: scholarParts.join(" ").trim() || clean,
+      label: `Extracted from sentence: ${[...quotedPhrases.map((p) => `"${p}"`), ...uniqueRem.slice(0, 5), ...quantTerms.slice(0, 2)].join(" · ")}`,
+    };
+  }
+
+  function scoreManuscriptGoogleStyle(paper, queryText, qTokens, userProf, quotedPhrases = [], quantTerms = []) {
     const titleL = (paper.title || "").toLowerCase();
     const absL = (paper.abstract || "").toLowerCase();
+    const fullL = `${titleL} ${absL}`;
     const phraseL = queryText.toLowerCase().trim();
     let sc = 0;
-    if (phraseL.length >= 4 && titleL.includes(phraseL)) sc += 40;
-    else if (phraseL.length >= 4 && absL.includes(phraseL)) sc += 18;
+
+    // Strong boost for exact quoted phrases
+    for (const qp of quotedPhrases) {
+      const qpl = qp.toLowerCase();
+      if (titleL.includes(qpl)) sc += 55;
+      else if (absL.includes(qpl)) sc += 35;
+    }
+    // Quantitative threshold boost (e.g., "7%", "5%")
+    for (const qt of quantTerms) {
+      if (fullL.includes(qt.toLowerCase())) sc += 22;
+    }
+    if (!quotedPhrases.length && phraseL.length >= 4) {
+      if (titleL.includes(phraseL)) sc += 40;
+      else if (absL.includes(phraseL)) sc += 18;
+    }
 
     if (qTokens.length) {
       let titleHits = 0, absHits = 0;
@@ -639,9 +740,8 @@
         if (titleL.includes(t)) titleHits++;
         else if (absL.includes(t)) absHits++;
       }
-      sc += (titleHits / qTokens.length) * 34 + absHits * 6;
+      sc += (titleHits / qTokens.length) * 34 + absHits * 7;
     }
-    // PageRank-style citation authority + gentle recency + user reading affinity
     sc += Math.min(28, Math.log1p(Math.max(0, paper.cited_by_count || 0)) * 5.8);
     const yr = parseInt((paper.pub_date || "").slice(0, 4), 10) || 0;
     if (yr >= 2022) sc += 4;
@@ -651,24 +751,33 @@
   }
 
   async function runResearchSearch(query, sort = "relevance", scope = "19", page = 1) {
-    const parsed = parseCitationQuery(query);
-    const isCitation = Boolean(parsed.author || parsed.year || parsed.journalIssn);
-    if (isCitation) {
-      const res = await runCitationSearch(query, parsed, sort, page);
-      if (res.items.length > 0 || parsed.year || parsed.journalIssn) return res;
+    const adv = extractAdvancedQuery(query);
+    if (!adv.isSentence && !adv.quotedPhrases.length && !adv.quantTerms.length) {
+      const parsed = parseCitationQuery(query);
+      const isCitation = Boolean(parsed.author || parsed.year || parsed.journalIssn);
+      if (isCitation) {
+        const res = await runCitationSearch(query, parsed, sort, page);
+        if (res.items.length > 0 || parsed.year || parsed.journalIssn) {
+          res.scholarQuery = query;
+          return res;
+        }
+      }
     }
-    return await runPlainSearch(query, sort, scope, page);
+    return await runPlainSearch(query, sort, scope, page, adv);
   }
 
-  async function runPlainSearch(query, sort, scope, page) {
-    const { text: effQ, corrected } = normalizeQuery(query);
+  async function runPlainSearch(query, sort, scope, page, adv = null) {
+    const advInfo = adv || extractAdvancedQuery(query);
+    const { text: effQ, corrected } = advInfo.isSentence
+      ? { text: advInfo.searchTerms, corrected: false }
+      : normalizeQuery(advInfo.searchTerms);
     const hasLgq = /\b(?:lgq|qlg|lg[\s\-]+q)\b/i.test(effQ);
+    const useFullText = advInfo.isSentence || advInfo.quotedPhrases.length > 0 || advInfo.quantTerms.length > 0;
     const oalTypes = "article|review|book-chapter";
     const crTypes = "type:journal-article,type:book-chapter,type:monograph";
     const oalSortMap = { relevance: "relevance_score:desc", newest: "publication_date:desc", oldest: "publication_date:asc", cited: "cited_by_count:desc" };
     const fieldF = scope && scope !== "all" ? `primary_topic.field.id:${scope},` : "";
 
-    // OpenAlex is optional & auto-pauses for 15 min on HTTP 429 so there is NEVER a 10-search wall
     let oalUrl = "";
     const canUseOal = state.prefs.useOpenAlex && Date.now() >= oalCooldownUntil;
     if (canUseOal) {
@@ -677,12 +786,14 @@
         const rest = effQ.replace(/\b(?:lgq|qlg|lg[\s\-]+q)\b/gi, "").trim();
         const boolQ = rest ? `("Lg Q" OR "Lg-wave Q" OR "Lg attenuation" OR "LgQ") AND (${rest})` : `("Lg Q" OR "Lg-wave Q" OR "Lg attenuation" OR "LgQ")`;
         oalUrl = `https://api.openalex.org/works?filter=${fieldF}type:${oalTypes},title_and_abstract.search:${encodeURIComponent(boolQ)}&sort=${oalSortMap[sort] || oalSortMap.relevance}&per-page=35&page=${page}${keyQ}`;
+      } else if (useFullText) {
+        // OpenAlex fulltext.search searches inside open-access full-text body paragraphs (e.g., "7%" + "crustal flow")
+        oalUrl = `https://api.openalex.org/works?filter=${fieldF}type:${oalTypes},fulltext.search:${encodeURIComponent(effQ)}&sort=${oalSortMap[sort] || oalSortMap.relevance}&per-page=35&page=${page}${keyQ}`;
       } else {
         oalUrl = `https://api.openalex.org/works?search=${encodeURIComponent(effQ)}&filter=${fieldF}type:${oalTypes}&sort=${oalSortMap[sort] || oalSortMap.relevance}&per-page=35&page=${page}${keyQ}`;
       }
     }
 
-    // Crossref has NO 10-search daily cap — always fetch a rich published-manuscript pool
     const crQ = hasLgq ? effQ.replace(/\b(?:lgq|qlg)\b/gi, "Lg Q attenuation") : effQ;
     const crRows = 80;
     const crOffset = sort === "relevance" ? (page - 1) * PAGE_SIZE : 0;
@@ -717,7 +828,10 @@
     const rankTokens = tokenize(effQ).filter((t) => t.length >= 2);
     if (sort === "relevance") {
       deduped = deduped
-        .map((p) => ({ p, sc: scoreManuscriptGoogleStyle(p, effQ, rankTokens, prof) }))
+        .map((p) => ({
+          p,
+          sc: scoreManuscriptGoogleStyle(p, effQ, rankTokens, prof, advInfo.quotedPhrases, advInfo.quantTerms),
+        }))
         .sort((a, b) => b.sc - a.sc)
         .map((x) => x.p);
     } else if (sort === "newest") {
@@ -741,7 +855,18 @@
       hasNext = items.length > 0 && hasMore && page < 25 && (totalCount === 0 || page * PAGE_SIZE < totalCount);
     }
 
-    return { query, effectiveQuery: effQ, corrected, interpretation: "", items, page, totalCount, hasNext };
+    return {
+      query,
+      effectiveQuery: effQ,
+      corrected,
+      interpretation: advInfo.label || (advInfo.quotedPhrases.length ? `Phrase search: ${advInfo.scholarQuery}` : ""),
+      scholarQuery: advInfo.scholarQuery || effQ,
+      matchTerms: [...advInfo.quotedPhrases, ...advInfo.quantTerms, ...rankTokens.slice(0, 5)],
+      items,
+      page,
+      totalCount,
+      hasNext,
+    };
   }
 
   async function runCitationSearch(query, parsed, sort, page) {
@@ -990,6 +1115,17 @@
       au.textContent = paper.authors.slice(0, 6).join(", ") + (paper.authors.length > 6 ? " et al." : "");
       body.appendChild(au);
     }
+    if (state.mode === "search" && paper.abstract) {
+      const terms = (state.searchData?.matchTerms || []).filter((t) => t.length >= 2);
+      const sents = paper.abstract.split(/(?<=[.!?])\s+/);
+      const bestSent = sents.find((s) => terms.some((t) => s.toLowerCase().includes(t.toLowerCase())));
+      if (bestSent) {
+        const sn = document.createElement("div");
+        sn.className = "paper-snippet";
+        sn.textContent = bestSent.length > 180 ? bestSent.slice(0, 178) + "…" : bestSent;
+        body.appendChild(sn);
+      }
+    }
     card.appendChild(body);
 
     const metaRow = document.createElement("div");
@@ -1121,6 +1257,7 @@
         : `Research Search: "${d.effectiveQuery}" · Page ${d.page}`;
       const isPinned = (state.prefs.quickKeywords || []).some((k) => k.toLowerCase() === (d.effectiveQuery || "").toLowerCase());
       $("pinKwBtn").textContent = isPinned ? "✓ Pinned" : "+ Pin";
+      $("scholarFullTextBtn").href = `https://scholar.google.com/scholar?q=${encodeURIComponent(d.scholarQuery || d.effectiveQuery || d.query)}`;
       $("listCount").textContent = d.totalCount > items.length && d.totalCount <= 25000
         ? `· ${items.length} shown (Page ${d.page} · ~${d.totalCount.toLocaleString()} matches)`
         : `· ${items.length} manuscripts on Page ${d.page}`;

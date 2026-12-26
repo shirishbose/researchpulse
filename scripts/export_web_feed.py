@@ -31,11 +31,15 @@ from researchpulse.thumbnails import build_deterministic_figure_url
 ELS_PII_RE = re.compile(r"pii/(S[0-9X]{16})", re.IGNORECASE)
 
 
-async def _resolve_elsevier_image(client: httpx.AsyncClient, paper: dict) -> str:
+async def _resolve_elsevier_pii(client: httpx.AsyncClient, paper: dict) -> str:
     url = paper.get("url") or ""
     doi = (paper.get("doi") or "").strip()
     m = ELS_PII_RE.search(url)
     pii = m.group(1).upper() if m else ""
+    if not pii:
+        m2 = re.search(r"1-s2\.0-(S[0-9X]{16})", paper.get("image_url") or "", re.IGNORECASE)
+        if m2:
+            pii = m2.group(1).upper()
     if not pii and doi.startswith("10.1016/"):
         try:
             r = await client.get(f"https://api.crossref.org/works/{doi}")
@@ -46,9 +50,7 @@ async def _resolve_elsevier_image(client: httpx.AsyncClient, paper: dict) -> str
                         break
         except Exception:
             pass
-    if pii:
-        return f"https://ars.els-cdn.com/content/image/1-s2.0-{pii}-ga1.jpg"
-    return ""
+    return pii
 
 
 async def build_feed(sync_fresh: bool = True, max_items: int = 240) -> dict:
@@ -69,24 +71,24 @@ async def build_feed(sync_fresh: bool = True, max_items: int = 240) -> dict:
     featured_raw = deduplicate_papers([x for x in data["featured"] if _keep_manuscript(x)])[:6]
     latest_raw = deduplicate_papers([x for x in data["latest"] if _keep_manuscript(x)])[:max_items]
 
-    # Enrich missing Elsevier/Springer image URLs concurrently for top articles
-    sem = asyncio.Semaphore(8)
+    # Enrich missing Elsevier/Springer image URLs concurrently for ALL articles
+    sem = asyncio.Semaphore(10)
 
     async def _enrich(client: httpx.AsyncClient, p: dict) -> None:
-        if p.get("image_url"):
-            return
-        fig = build_deterministic_figure_url(p.get("doi") or "", p.get("url") or "")
-        if fig:
-            p["image_url"] = fig
-            return
+        if not p.get("image_url"):
+            fig = build_deterministic_figure_url(p.get("doi") or "", p.get("url") or "")
+            if fig:
+                p["image_url"] = fig
         if (p.get("doi") or "").startswith("10.1016/") or "sciencedirect.com" in (p.get("url") or "").lower():
             async with sem:
-                els = await _resolve_elsevier_image(client, p)
-                if els:
-                    p["image_url"] = els
+                pii = await _resolve_elsevier_pii(client, p)
+                if pii:
+                    p["elsevier_pii"] = pii
+                    if not p.get("image_url"):
+                        p["image_url"] = f"https://ars.els-cdn.com/content/image/1-s2.0-{pii}-ga1.jpg"
 
     async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
-        await asyncio.gather(*[_enrich(client, p) for p in (featured_raw + latest_raw[:90])], return_exceptions=True)
+        await asyncio.gather(*[_enrich(client, p) for p in (featured_raw + latest_raw)], return_exceptions=True)
 
     def _pack(p: dict) -> dict:
         return {
@@ -99,6 +101,7 @@ async def build_feed(sync_fresh: bool = True, max_items: int = 240) -> dict:
             "pub_date": p.get("pub_date") or "",
             "url": p.get("url") or "",
             "abstract": (p.get("abstract") or "")[:900],
+            "elsevier_pii": p.get("elsevier_pii") or "",
             "image_url": p.get("image_url") or "",
             "cited_by_count": int(p.get("cited_by_count") or 0),
             "score": round(float(p.get("score") or 0.0), 1),

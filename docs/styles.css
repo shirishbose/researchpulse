@@ -280,6 +280,15 @@ button:disabled { opacity: 0.45; cursor: default; }
 }
 .paper-title.read { color: var(--muted); }
 .paper-authors { color: var(--muted); font-size: 0.81rem; line-height: 1.35; }
+.paper-snippet {
+  font-size: 0.8rem;
+  color: var(--muted);
+  line-height: 1.42;
+  background: var(--panel);
+  border-left: 3px solid var(--accent);
+  padding: 5px 8px;
+  border-radius: 3px;
+}
 .paper-meta-row {
   margin-top: auto;
   padding: 8px 14px 0 14px;
