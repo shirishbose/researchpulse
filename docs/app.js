@@ -192,36 +192,101 @@
   function canonicalDoi(doi) {
     return String(doi || "").replace(/^https?:\/\/(dx\.)?doi\.org\//i, "").replace(/^doi:\s*/i, "").trim().toLowerCase();
   }
+  let oalCooldownUntil = 0;
+
+  function journalBrandColor(journal) {
+    const j = String(journal || "").toLowerCase();
+    if (j.includes("nature geoscience")) return "#006837";
+    if (j.includes("communications earth")) return "#0072B2";
+    if (j.includes("nature")) return "#B91C1C";
+    if (j.includes("science")) return "#991B1B";
+    if (j.includes("earth and planetary science") || j.includes("epsl")) return "#C85A17";
+    if (j.includes("geophysical research") || j.includes("jgr")) return "#004B87";
+    if (j.includes("geophysical research letters") || j.includes("grl")) return "#1D4ED8";
+    if (j.includes("geophysical journal") || j.includes("gji")) return "#002147";
+    if (j.includes("tectonics")) return "#0F766E";
+    if (j.includes("tectonophysics")) return "#B45309";
+    if (j.includes("gondwana")) return "#7C2D12";
+    if (j.includes("geology")) return "#15803D";
+    if (j.includes("seismological society") || j.includes("bssa") || j.includes("srl")) return "#881337";
+    if (j.includes("physics of the earth") || j.includes("pepi")) return "#4338CA";
+    return "#005A70";
+  }
+
   function springerFigUrl(doi) {
     const m = String(doi || "").match(/^10\.(1038|1007)\/s(\d+)-0?(\d{2})-0*(\d+)-\w/i);
     if (!m) return "";
     const [, , jnum, yy, anum] = m;
     return `https://media.springernature.com/m685/springer-static/image/art%3A${encodeURIComponent(doi)}/MediaObjects/${jnum}_20${yy}_${anum}_Fig1_HTML.png`;
   }
-  function elsevierGaUrl(url) {
+  function extractElsevierPii(url, altIds = []) {
     const m = String(url || "").match(/pii\/(S[0-9X]{16})/i);
-    return m ? `https://ars.els-cdn.com/content/image/1-s2.0-${m[1].toUpperCase()}-ga1.jpg` : "";
+    if (m) return m[1].toUpperCase();
+    for (const a of altIds || []) {
+      if (/^S[0-9X]{16}$/i.test(String(a || ""))) return String(a).toUpperCase();
+    }
+    return "";
+  }
+  function elsevierGaUrl(url, altIds = []) {
+    const pii = extractElsevierPii(url, altIds);
+    return pii ? `https://ars.els-cdn.com/content/image/1-s2.0-${pii}-ga1.jpg` : "";
+  }
+  function buildImageCandidates(paper) {
+    const urls = [];
+    const add = (u) => { if (u && !urls.includes(u)) urls.push(u); };
+    if (paper.image_url) add(paper.image_url);
+    const sp = springerFigUrl(paper.doi);
+    if (sp) { add(sp); add(sp.replace(/\.png$/, ".jpg")); add(sp.replace(/\.png$/, ".webp")); }
+    const pii = paper.elsevier_pii || extractElsevierPii(paper.url);
+    if (pii) {
+      add(`https://ars.els-cdn.com/content/image/1-s2.0-${pii}-ga1.jpg`);
+      add(`https://ars.els-cdn.com/content/image/1-s2.0-${pii}-gr1.jpg`);
+      add(`https://ars.els-cdn.com/content/image/1-s2.0-${pii}-fx1.jpg`);
+    }
+    return urls;
   }
   function coverSvgDataUrl(paper) {
-    const journal = (paper.journal || "Research Article").slice(0, 34);
+    const journal = (paper.journal || "Published Manuscript").slice(0, 32);
     const year = (paper.pub_date || "").slice(0, 4) || "2026";
-    const title = (paper.title || "").slice(0, 74);
+    const title = (paper.title || "").slice(0, 82);
     const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const dark = document.documentElement.getAttribute("data-theme") === "slate";
-    const bg = dark ? "#162032" : "#F3F1EC";
-    const accent = dark ? "#14B8A6" : "#0F766E";
-    const fg = dark ? "#E2E8F0" : "#1E293B";
+    const accent = journalBrandColor(paper.journal);
+    const bg = dark ? "#162033" : "#F8FAFC";
+    const fg = dark ? "#F1F5F9" : "#0F172A";
     const muted = dark ? "#94A3B8" : "#64748B";
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="220" viewBox="0 0 420 220">
-      <rect width="420" height="220" fill="${bg}"/>
-      <rect x="0" y="0" width="420" height="6" fill="${accent}"/>
-      <text x="18" y="34" font-family="Inter,sans-serif" font-size="13" font-weight="700" fill="${accent}">${esc(journal)}</text>
-      <text x="402" y="34" text-anchor="end" font-family="Inter,sans-serif" font-size="12" fill="${muted}">${esc(year)}</text>
-      <foreignObject x="18" y="52" width="384" height="145">
-        <div xmlns="http://www.w3.org/1999/xhtml" style="font-family:Georgia,serif;font-size:16px;line-height:1.38;color:${fg};font-weight:600;">${esc(title)}</div>
+    const wave = dark ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.05)";
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="280" viewBox="0 0 480 280">
+      <rect width="480" height="280" fill="${bg}"/>
+      <path d="M0 215 Q120 175 240 210 T480 195 L480 280 L0 280 Z" fill="${wave}"/>
+      <path d="M0 240 Q150 205 300 238 T480 225 L480 280 L0 280 Z" fill="${wave}"/>
+      <rect x="0" y="0" width="480" height="8" fill="${accent}"/>
+      <rect x="20" y="24" width="10" height="10" rx="2" fill="${accent}"/>
+      <text x="38" y="34" font-family="Inter,sans-serif" font-size="13" font-weight="700" fill="${accent}">${esc(journal)}</text>
+      <text x="460" y="34" text-anchor="end" font-family="Inter,sans-serif" font-size="13" font-weight="600" fill="${muted}">${esc(year)}</text>
+      <foreignObject x="20" y="56" width="440" height="185">
+        <div xmlns="http://www.w3.org/1999/xhtml" style="font-family:Georgia,serif;font-size:19px;line-height:1.38;color:${fg};font-weight:700;">${esc(title)}</div>
       </foreignObject>
     </svg>`;
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
+  function attachPaperImage(imgEl, paper) {
+    const cands = buildImageCandidates(paper);
+    const fallbackSvg = coverSvgDataUrl(paper);
+    imgEl.loading = "lazy";
+    imgEl.decoding = "async";
+    imgEl.alt = paper.title || "";
+    let idx = 0;
+    const tryNext = () => {
+      if (idx < cands.length) {
+        imgEl.src = cands[idx++];
+      } else {
+        imgEl.onerror = null;
+        imgEl.src = fallbackSvg;
+      }
+    };
+    imgEl.onerror = tryNext;
+    tryNext();
   }
 
   /* ---------------- Local Zero-API Personalization & Hot Reading ---------------- */
@@ -381,6 +446,7 @@
   function isAcceptableManuscript(p) {
     const title = (p.title || "").trim();
     if (title.length < 8) return false;
+    if (isPreprint(p)) return false;
     if (NON_MANUSCRIPT_TITLE_RE.test(title)) return false;
     if (/supplementary material|supporting information for|supplementary data/i.test(title)) return false;
     if (NON_MANUSCRIPT_JOURNAL_RE.test(p.journal || "")) return false;
@@ -523,6 +589,7 @@
       }
     }
     const url = it.URL || (doi ? `https://doi.org/${doi}` : "");
+    const pii = extractElsevierPii(url, it["alternative-id"]);
     return {
       canonical_id: doi ? `doi:${doi}` : `title:${normTitleKey(title).slice(0, 40)}`,
       doi,
@@ -534,7 +601,8 @@
       pub_date: pubDate,
       url,
       abstract: cleanHtml(it.abstract || "").slice(0, 900),
-      image_url: springerFigUrl(doi) || elsevierGaUrl(url),
+      elsevier_pii: pii,
+      image_url: springerFigUrl(doi) || elsevierGaUrl(url, it["alternative-id"]),
       cited_by_count: Number(it["is-referenced-by-count"] || 0),
     };
   }
@@ -544,6 +612,10 @@
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const resp = await fetch(url, { signal: ctrl.signal, headers: { Accept: "application/json" } });
+      if (resp.status === 429 && url.includes("api.openalex.org")) {
+        oalCooldownUntil = Date.now() + 15 * 60 * 1000;
+        return null;
+      }
       if (!resp.ok) return null;
       return await resp.json();
     } catch {
@@ -551,6 +623,31 @@
     } finally {
       clearTimeout(t);
     }
+  }
+
+  function scoreManuscriptGoogleStyle(paper, queryText, qTokens, userProf) {
+    const titleL = (paper.title || "").toLowerCase();
+    const absL = (paper.abstract || "").toLowerCase();
+    const phraseL = queryText.toLowerCase().trim();
+    let sc = 0;
+    if (phraseL.length >= 4 && titleL.includes(phraseL)) sc += 40;
+    else if (phraseL.length >= 4 && absL.includes(phraseL)) sc += 18;
+
+    if (qTokens.length) {
+      let titleHits = 0, absHits = 0;
+      for (const t of qTokens) {
+        if (titleL.includes(t)) titleHits++;
+        else if (absL.includes(t)) absHits++;
+      }
+      sc += (titleHits / qTokens.length) * 34 + absHits * 6;
+    }
+    // PageRank-style citation authority + gentle recency + user reading affinity
+    sc += Math.min(28, Math.log1p(Math.max(0, paper.cited_by_count || 0)) * 5.8);
+    const yr = parseInt((paper.pub_date || "").slice(0, 4), 10) || 0;
+    if (yr >= 2022) sc += 4;
+    else if (yr >= 2018) sc += 2;
+    sc += cosineSim(userProf, extractFeatures(`${paper.title} ${paper.abstract} ${paper.journal}`)) * 20;
+    return sc;
   }
 
   async function runResearchSearch(query, sort = "relevance", scope = "19", page = 1) {
@@ -566,28 +663,29 @@
   async function runPlainSearch(query, sort, scope, page) {
     const { text: effQ, corrected } = normalizeQuery(query);
     const hasLgq = /\b(?:lgq|qlg|lg[\s\-]+q)\b/i.test(effQ);
-    const fetchN = PAGE_SIZE + 12;
-    const oalTypes = "article|review|book-chapter|preprint";
-    const crTypes = "type:journal-article,type:book-chapter,type:posted-content,type:monograph";
+    const oalTypes = "article|review|book-chapter";
+    const crTypes = "type:journal-article,type:book-chapter,type:monograph";
     const oalSortMap = { relevance: "relevance_score:desc", newest: "publication_date:desc", oldest: "publication_date:asc", cited: "cited_by_count:desc" };
     const fieldF = scope && scope !== "all" ? `primary_topic.field.id:${scope},` : "";
 
+    // OpenAlex is optional & auto-pauses for 15 min on HTTP 429 so there is NEVER a 10-search wall
     let oalUrl = "";
-    if (state.prefs.useOpenAlex) {
+    const canUseOal = state.prefs.useOpenAlex && Date.now() >= oalCooldownUntil;
+    if (canUseOal) {
       const keyQ = state.prefs.openAlexKey ? `&api_key=${encodeURIComponent(state.prefs.openAlexKey)}` : "";
       if (hasLgq) {
         const rest = effQ.replace(/\b(?:lgq|qlg|lg[\s\-]+q)\b/gi, "").trim();
         const boolQ = rest ? `("Lg Q" OR "Lg-wave Q" OR "Lg attenuation" OR "LgQ") AND (${rest})` : `("Lg Q" OR "Lg-wave Q" OR "Lg attenuation" OR "LgQ")`;
-        oalUrl = `https://api.openalex.org/works?filter=${fieldF}type:${oalTypes},title_and_abstract.search:${encodeURIComponent(boolQ)}&sort=${oalSortMap[sort] || oalSortMap.relevance}&per-page=${fetchN}&page=${page}${keyQ}`;
+        oalUrl = `https://api.openalex.org/works?filter=${fieldF}type:${oalTypes},title_and_abstract.search:${encodeURIComponent(boolQ)}&sort=${oalSortMap[sort] || oalSortMap.relevance}&per-page=35&page=${page}${keyQ}`;
       } else {
-        oalUrl = `https://api.openalex.org/works?search=${encodeURIComponent(effQ)}&filter=${fieldF}type:${oalTypes}&sort=${oalSortMap[sort] || oalSortMap.relevance}&per-page=${fetchN}&page=${page}${keyQ}`;
+        oalUrl = `https://api.openalex.org/works?search=${encodeURIComponent(effQ)}&filter=${fieldF}type:${oalTypes}&sort=${oalSortMap[sort] || oalSortMap.relevance}&per-page=35&page=${page}${keyQ}`;
       }
     }
 
+    // Crossref has NO 10-search daily cap — always fetch a rich published-manuscript pool
     const crQ = hasLgq ? effQ.replace(/\b(?:lgq|qlg)\b/gi, "Lg Q attenuation") : effQ;
-    const crLocalSort = sort !== "relevance";
-    const crRows = crLocalSort ? 100 : fetchN;
-    const crOffset = crLocalSort ? 0 : (page - 1) * PAGE_SIZE;
+    const crRows = 80;
+    const crOffset = sort === "relevance" ? (page - 1) * PAGE_SIZE : 0;
     const crUrl = `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(crQ)}&filter=${crTypes}&sort=relevance&order=desc&rows=${crRows}&offset=${crOffset}`;
 
     const [oalJson, crJson] = await Promise.all([
@@ -605,40 +703,33 @@
 
     const crItems = crJson?.message?.items || [];
     const qToks = tokenize(crQ).filter((t) => t.length >= 3);
-    if (collected.length < PAGE_SIZE) {
-      for (const it of crItems) {
-        const p = parseCrossref(it);
-        if (!isAcceptableManuscript(p)) continue;
-        const hay = `${p.title} ${p.abstract} ${p.journal}`.toLowerCase();
-        if (hasLgq && !/\b(?:lg|lgq|qlg)\b/.test(hay)) continue;
-        if (qToks.length && !qToks.some((t) => hay.includes(t))) continue;
-        collected.push(p);
-      }
+    for (const it of crItems) {
+      const p = parseCrossref(it);
+      if (!isAcceptableManuscript(p)) continue;
+      const hay = `${p.title} ${p.abstract} ${p.journal}`.toLowerCase();
+      if (hasLgq && !/\b(?:lg|lgq|qlg)\b/.test(hay)) continue;
+      if (qToks.length && !qToks.some((t) => hay.includes(t))) continue;
+      collected.push(p);
     }
 
     let deduped = deduplicatePapers(collected);
     const prof = buildUserProfile();
+    const rankTokens = tokenize(effQ).filter((t) => t.length >= 2);
     if (sort === "relevance") {
-      // Personalized educated-guess re-ranking: blend source rank + user reading profile + published preference
       deduped = deduped
-        .map((p, idx) => {
-          const sim = cosineSim(prof, extractFeatures(`${p.title} ${p.abstract} ${p.journal}`));
-          const pubBonus = isPreprint(p) ? 0 : 6;
-          const rankScore = (100 - idx * 1.4) + sim * 28 + pubBonus;
-          return { p, rankScore };
-        })
-        .sort((a, b) => b.rankScore - a.rankScore)
+        .map((p) => ({ p, sc: scoreManuscriptGoogleStyle(p, effQ, rankTokens, prof) }))
+        .sort((a, b) => b.sc - a.sc)
         .map((x) => x.p);
-    } else if (sort === "newest" && oalTotal === 0) {
+    } else if (sort === "newest") {
       deduped.sort((a, b) => (b.pub_date || "").localeCompare(a.pub_date || ""));
-    } else if (sort === "oldest" && oalTotal === 0) {
+    } else if (sort === "oldest") {
       deduped.sort((a, b) => (a.pub_date || "9999").localeCompare(b.pub_date || "9999"));
-    } else if (sort === "cited" && oalTotal === 0) {
+    } else if (sort === "cited") {
       deduped.sort((a, b) => (b.cited_by_count || 0) - (a.cited_by_count || 0));
     }
 
     let items, totalCount, hasNext;
-    if (crLocalSort && oalTotal === 0) {
+    if (sort !== "relevance") {
       const start = (page - 1) * PAGE_SIZE;
       items = deduped.slice(start, start + PAGE_SIZE);
       totalCount = deduped.length;
@@ -655,7 +746,7 @@
 
   async function runCitationSearch(query, parsed, sort, page) {
     const kwNorm = normalizeQuery(parsed.keywords);
-    const crTypes = "type:journal-article,type:book-chapter,type:posted-content,type:monograph";
+    const crTypes = "type:journal-article,type:book-chapter,type:monograph";
     const variants = [];
     if (parsed.author) variants.push([parsed.initial, parsed.author]);
     for (const sw of parsed.swaps) variants.push(sw);
@@ -862,7 +953,6 @@
     card.className = "paper-card";
     const cid = paper.canonical_id || paper.doi || normTitleKey(paper.title);
     const targetUrl = paper.url || (paper.doi ? `https://doi.org/${paper.doi}` : `https://scholar.google.com/scholar?q=${encodeURIComponent(paper.title)}`);
-    const fallbackSvg = coverSvgDataUrl(paper);
 
     const imgLink = document.createElement("a");
     imgLink.className = "paper-thumb-link";
@@ -870,13 +960,19 @@
     imgLink.target = "_blank";
     imgLink.rel = "noopener";
     const img = document.createElement("img");
-    img.loading = "lazy";
-    img.alt = paper.title || "";
-    img.src = paper.image_url || fallbackSvg;
-    img.onerror = () => { img.onerror = null; img.src = fallbackSvg; };
+    attachPaperImage(img, paper);
     imgLink.appendChild(img);
     imgLink.addEventListener("click", () => onPaperOpen(paper, cid));
     card.appendChild(imgLink);
+
+    const body = document.createElement("div");
+    body.className = "paper-body";
+
+    const pill = document.createElement("span");
+    pill.className = "journal-pill";
+    pill.style.background = journalBrandColor(paper.journal);
+    pill.textContent = (paper.journal || "Manuscript").slice(0, 34);
+    body.appendChild(pill);
 
     const titleA = document.createElement("a");
     titleA.className = `paper-title${state.read[cid] ? " read" : ""}`;
@@ -886,22 +982,23 @@
     titleA.textContent = paper.title || "Untitled";
     if (paper.abstract) titleA.title = paper.abstract.slice(0, 320);
     titleA.addEventListener("click", () => onPaperOpen(paper, cid));
-    card.appendChild(titleA);
+    body.appendChild(titleA);
 
     if (paper.authors?.length) {
       const au = document.createElement("div");
       au.className = "paper-authors";
       au.textContent = paper.authors.slice(0, 6).join(", ") + (paper.authors.length > 6 ? " et al." : "");
-      card.appendChild(au);
+      body.appendChild(au);
     }
+    card.appendChild(body);
 
     const metaRow = document.createElement("div");
     metaRow.className = "paper-meta-row";
-    const bits = [paper.journal || "Preprint", (paper.pub_date || "").slice(0, 10)];
+    const bits = [(paper.pub_date || "").slice(0, 10)];
     if (paper.cited_by_count > 0) bits.push(`Cited ${paper.cited_by_count}`);
     const meta = document.createElement("span");
     meta.className = "paper-meta";
-    meta.textContent = bits.filter(Boolean).join("  |  ");
+    meta.textContent = bits.filter(Boolean).join("  ·  ");
     metaRow.appendChild(meta);
 
     const acts = document.createElement("div");
@@ -1141,6 +1238,17 @@
     const box = document.createElement("div");
     box.className = "rail-item";
 
+    const imgA = document.createElement("a");
+    imgA.className = "rail-thumb-link";
+    imgA.href = url;
+    imgA.target = "_blank";
+    imgA.rel = "noopener";
+    const img = document.createElement("img");
+    attachPaperImage(img, paper);
+    imgA.appendChild(img);
+    imgA.addEventListener("click", () => onPaperOpen(paper, cid));
+    box.appendChild(imgA);
+
     const a = document.createElement("a");
     a.className = "rail-item-title";
     a.href = url;
@@ -1152,7 +1260,7 @@
 
     const meta = document.createElement("div");
     meta.className = "rail-item-meta";
-    const bits = [(paper.journal || "Preprint").slice(0, 26), (paper.pub_date || "").slice(0, 4)];
+    const bits = [(paper.journal || "Manuscript").slice(0, 28), (paper.pub_date || "").slice(0, 4)];
     if (paper.cited_by_count > 0) bits.push(`Cited ${paper.cited_by_count}`);
     const span = document.createElement("span");
     span.textContent = bits.filter(Boolean).join(" · ");
@@ -1193,11 +1301,11 @@
       }
     }
 
-    // 2. Fallback / supplement via Crossref title-keyword similarity (works in Crossref-only mode too)
+    // 2. Fallback / supplement via Crossref title-keyword similarity (published manuscripts only)
     if (results.length < 5) {
       const keyTerms = tokenize(anchorPaper.title || "").slice(0, 6).join(" ");
       if (keyTerms) {
-        const crTypes = "type:journal-article,type:book-chapter,type:posted-content,type:monograph";
+        const crTypes = "type:journal-article,type:book-chapter,type:monograph";
         const crJ = await safeFetchJson(`https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(keyTerms)}&filter=${crTypes}&sort=relevance&order=desc&rows=12`);
         for (const it of crJ?.message?.items || []) {
           const p = parseCrossref(it);

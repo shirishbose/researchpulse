@@ -1,22 +1,54 @@
 #!/usr/bin/env python3
-"""Export the latest ResearchPulse journal feed to docs/feed.json for GitHub Pages."""
+"""Export the latest ResearchPulse published manuscripts + figure URLs to docs/feed.json."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+import httpx
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from researchpulse.collectors import CollectorService, deduplicate_papers, is_acceptable_manuscript
+from researchpulse.collectors import (
+    USER_AGENT,
+    CollectorService,
+    deduplicate_papers,
+    is_acceptable_manuscript,
+    is_preprint_paper,
+)
 from researchpulse.config_manager import ConfigManager
 from researchpulse.db import Database
 from researchpulse.query_engine import QueryEngine
+from researchpulse.thumbnails import build_deterministic_figure_url
+
+ELS_PII_RE = re.compile(r"pii/(S[0-9X]{16})", re.IGNORECASE)
+
+
+async def _resolve_elsevier_image(client: httpx.AsyncClient, paper: dict) -> str:
+    url = paper.get("url") or ""
+    doi = (paper.get("doi") or "").strip()
+    m = ELS_PII_RE.search(url)
+    pii = m.group(1).upper() if m else ""
+    if not pii and doi.startswith("10.1016/"):
+        try:
+            r = await client.get(f"https://api.crossref.org/works/{doi}")
+            if r.status_code == 200:
+                for alt in (r.json().get("message") or {}).get("alternative-id") or []:
+                    if re.fullmatch(r"S[0-9X]{16}", str(alt), flags=re.IGNORECASE):
+                        pii = str(alt).upper()
+                        break
+        except Exception:
+            pass
+    if pii:
+        return f"https://ars.els-cdn.com/content/image/1-s2.0-{pii}-ga1.jpg"
+    return ""
 
 
 async def build_feed(sync_fresh: bool = True, max_items: int = 240) -> dict:
@@ -28,8 +60,33 @@ async def build_feed(sync_fresh: bool = True, max_items: int = 240) -> dict:
     if sync_fresh:
         await collector.sync_all(scope="all")
 
-    data = db.get_featured_and_latest(days=0, sort="relevant", limit=max_items, offset=0, max_featured=6)
+    data = db.get_featured_and_latest(days=0, sort="relevant", limit=max_items + 60, offset=0, max_featured=8)
     cfg = cfg_mgr.load_config()
+
+    def _keep_manuscript(p: dict) -> bool:
+        return is_acceptable_manuscript(p) and not is_preprint_paper(p)
+
+    featured_raw = deduplicate_papers([x for x in data["featured"] if _keep_manuscript(x)])[:6]
+    latest_raw = deduplicate_papers([x for x in data["latest"] if _keep_manuscript(x)])[:max_items]
+
+    # Enrich missing Elsevier/Springer image URLs concurrently for top articles
+    sem = asyncio.Semaphore(8)
+
+    async def _enrich(client: httpx.AsyncClient, p: dict) -> None:
+        if p.get("image_url"):
+            return
+        fig = build_deterministic_figure_url(p.get("doi") or "", p.get("url") or "")
+        if fig:
+            p["image_url"] = fig
+            return
+        if (p.get("doi") or "").startswith("10.1016/") or "sciencedirect.com" in (p.get("url") or "").lower():
+            async with sem:
+                els = await _resolve_elsevier_image(client, p)
+                if els:
+                    p["image_url"] = els
+
+    async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+        await asyncio.gather(*[_enrich(client, p) for p in (featured_raw + latest_raw[:90])], return_exceptions=True)
 
     def _pack(p: dict) -> dict:
         return {
@@ -49,8 +106,8 @@ async def build_feed(sync_fresh: bool = True, max_items: int = 240) -> dict:
             "doc_type": p.get("doc_type") or "article",
         }
 
-    featured = [_pack(p) for p in deduplicate_papers([x for x in data["featured"] if is_acceptable_manuscript(x)])[:6]]
-    latest = [_pack(p) for p in deduplicate_papers([x for x in data["latest"] if is_acceptable_manuscript(x)])[:max_items]]
+    featured = [_pack(p) for p in featured_raw]
+    latest = [_pack(p) for p in latest_raw]
     journals = [
         {"id": j.get("id"), "name": j.get("name"), "short_name": j.get("short_name"), "issn": j.get("issn") or ""}
         for j in cfg.get("journals", [])
@@ -78,7 +135,8 @@ def main() -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = asyncio.run(build_feed(sync_fresh=sync_fresh))
     out_path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(f"Exported {len(payload['latest'])} articles + {len(payload['featured'])} featured to {out_path}")
+    with_img = sum(1 for p in payload["latest"] if p.get("image_url"))
+    print(f"Exported {len(payload['latest'])} manuscripts ({with_img} with figure URLs) + {len(payload['featured'])} featured")
     return 0
 
 
