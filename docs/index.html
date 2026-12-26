@@ -13,8 +13,10 @@
       <span id="syncStatus" class="sub">Loading daily brief…</span>
     </div>
     <div class="mast-actions">
+      <button id="highlightsBtn" class="tool-btn" type="button">🖍 Highlights (0)</button>
       <button id="savedBtn" class="tool-btn" type="button">Saved ★ (0)</button>
       <button id="aiDrawerBtn" class="primary-btn" type="button">✦ AI Assistant</button>
+      <button id="accountBtn" class="tool-btn" type="button" title="Switch Profile or Cloud Sync">👤 Sign In</button>
       <button id="themeBtn" class="tool-btn" type="button" title="Toggle Day / Night">☾</button>
       <button id="setupBtn" class="tool-btn" type="button">⚙ Setup</button>
     </div>
@@ -126,6 +128,73 @@
       <button id="aiSendBtn" class="primary-btn" type="submit">Send</button>
     </form>
   </aside>
+
+  <!-- Account & Cloud Sync Modal -->
+  <div id="accountModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>👤 Account &amp; Personalization Profile</h3>
+        <button id="closeAccountBtn" class="tool-btn" type="button">✕</button>
+      </div>
+      <div class="tab-pane">
+        <p id="activeAccountSummary" class="help-text"></p>
+        <label class="field-lbl" for="profileNameInput">Sign in / Create Personal Profile (each profile keeps its own Saved papers, Highlights, Hot Reading &amp; AI settings):</label>
+        <div class="inline-row">
+          <input id="profileNameInput" type="text" placeholder="Enter your name or handle (e.g., Shirish)" />
+          <button id="signInProfileBtn" class="primary-btn" type="button">Sign In / Switch</button>
+        </div>
+
+        <label class="field-lbl">Existing Profiles on This Browser:</label>
+        <div id="profileList" class="chip-row inline"></div>
+
+        <hr class="editorial-rule" />
+        <label class="field-lbl">Optional Cloud Sync Across Ubuntu, Windows &amp; Phone (Private GitHub Gist):</label>
+        <p class="help-text">
+          Create a classic token with only <code>gist</code> scope at
+          <a href="https://github.com/settings/tokens/new?scopes=gist&description=ResearchPulse+Sync" target="_blank" rel="noopener">github.com/settings/tokens</a>
+          to sync your Saved papers, Highlights, and reading profile privately across devices.
+        </p>
+        <input id="gistTokenInput" type="password" placeholder="ghp_... (optional, stored only in this browser)" />
+        <div class="inline-row">
+          <button id="gistPushBtn" class="tool-btn" type="button">☁ Push to Private Gist</button>
+          <button id="gistPullBtn" class="tool-btn" type="button">☁ Pull from Gist</button>
+        </div>
+        <p id="gistSyncStatus" class="help-text"></p>
+
+        <hr class="editorial-rule" />
+        <div class="inline-row">
+          <button id="exportProfileJsonBtn" class="tool-btn" type="button">Export Profile .json ↓</button>
+          <button id="importProfileJsonBtn" class="tool-btn" type="button">Import Profile .json ↑</button>
+          <input id="importProfileFile" type="file" accept=".json" class="hidden" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Highlight & Note Modal (Glasp/Weava-style passage highlighter) -->
+  <div id="highlightModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>🖍 Highlight &amp; Annotate</h3>
+        <button id="closeHighlightBtn" class="tool-btn" type="button">✕</button>
+      </div>
+      <div class="tab-pane">
+        <div id="hlPaperTitle" class="field-lbl"></div>
+        <p class="help-text">Select any text in the abstract below (or type a quote) and click a color to save a highlight. Highlighted passages strongly train your Local AI recommendations.</p>
+        <div id="hlAbstractBox" class="hl-abstract-box"></div>
+        <div class="inline-row">
+          <button class="hl-color-btn hl-yellow" data-hl-color="yellow" type="button">🟡 Key Finding</button>
+          <button class="hl-color-btn hl-green" data-hl-color="green" type="button">🟢 Method / Data</button>
+          <button class="hl-color-btn hl-blue" data-hl-color="blue" type="button">🔵 Region / Model</button>
+          <button class="hl-color-btn hl-pink" data-hl-color="pink" type="button">🩷 Caveat / Question</button>
+        </div>
+        <input id="hlCustomQuote" type="text" placeholder="Or paste/type a key quote from the paper…" />
+        <input id="hlNoteInput" type="text" placeholder="Add a personal PhD note (optional)…" />
+        <label class="field-lbl">Saved Highlights for This Paper:</label>
+        <div id="hlExistingList" class="hl-list"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- Setup Modal -->
   <div id="setupModal" class="modal-backdrop hidden">

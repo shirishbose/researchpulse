@@ -3,11 +3,32 @@
   "use strict";
 
   const PAGE_SIZE = 24;
+  const DEFAULT_PREFS = () => ({
+    useOpenAlex: true,
+    openAlexKey: "",
+    quickKeywords: ["Slab tear Myanmar", "Crustal thickening Arunachal", "LgQ tomography", "Thermochemical modelling"],
+    aiProvider: "local",
+    aiKey: "",
+    aiModel: "tfidf-char4-local",
+    aiBaseUrl: "http://localhost:11434",
+    gistToken: "",
+    gistId: "",
+  });
+
+  function slugUser(name) {
+    return String(name || "guest").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "guest";
+  }
+  function profileKey(userSlug, field) {
+    return `rp_u_${userSlug}_${field}_v1`;
+  }
+  function getActiveUser() {
+    return localStorage.getItem("rp_active_user_v1") || "Guest";
+  }
+  function getKnownUsers() {
+    const arr = loadJSON("rp_users_v1", ["Guest"]);
+    return Array.isArray(arr) && arr.length ? arr : ["Guest"];
+  }
   const STORAGE_KEYS = {
-    prefs: "rp_prefs_v1",
-    saved: "rp_saved_v1",
-    read: "rp_read_v1",
-    activity: "rp_activity_v1",
     theme: "rp_theme_v1",
   };
 
@@ -110,20 +131,14 @@
   const PREPRINT_RE = /(?:preprint|posted-content|arxiv|essoar|ess open archive|eartharxiv|egusphere|research square)/i;
 
   const state = {
+    user: getActiveUser(),
     feed: { generated_at: "", quick_keywords: [], journals: [], featured: [], latest: [] },
-    prefs: loadJSON(STORAGE_KEYS.prefs, {
-      useOpenAlex: true,
-      openAlexKey: "",
-      quickKeywords: ["Slab tear Myanmar", "Crustal thickening Arunachal", "LgQ tomography", "Thermochemical modelling"],
-      aiProvider: "local",
-      aiKey: "",
-      aiModel: "tfidf-char4-local",
-      aiBaseUrl: "http://localhost:11434",
-    }),
-    saved: loadJSON(STORAGE_KEYS.saved, {}),
-    read: loadJSON(STORAGE_KEYS.read, {}),
-    activity: loadJSON(STORAGE_KEYS.activity, []),
-    mode: "feed", // "feed" | "saved" | "search"
+    prefs: DEFAULT_PREFS(),
+    saved: {},
+    read: {},
+    highlights: {},
+    activity: [],
+    mode: "feed", // "feed" | "saved" | "highlights" | "search"
     feedPage: 1,
     feedSort: "relevant",
     feedJournal: "",
@@ -133,7 +148,33 @@
     searchPage: 1,
     searchData: null,
     visibleItems: [],
+    hlTargetPaper: null,
   };
+
+  function loadUserProfileData(displayName) {
+    const cleanName = String(displayName || "Guest").trim().slice(0, 32) || "Guest";
+    const slug = slugUser(cleanName);
+    state.user = cleanName;
+    localStorage.setItem("rp_active_user_v1", cleanName);
+    const known = getKnownUsers();
+    if (!known.some((u) => slugUser(u) === slug)) {
+      known.push(cleanName);
+      saveJSON("rp_users_v1", known);
+    }
+    // Migrate legacy single-user keys on first load for Guest
+    const legacyPrefs = slug === "guest" ? loadJSON("rp_prefs_v1", null) : null;
+    state.prefs = Object.assign(DEFAULT_PREFS(), loadJSON(profileKey(slug, "prefs"), legacyPrefs || {}));
+    state.saved = loadJSON(profileKey(slug, "saved"), slug === "guest" ? loadJSON("rp_saved_v1", {}) : {});
+    state.read = loadJSON(profileKey(slug, "read"), slug === "guest" ? loadJSON("rp_read_v1", {}) : {});
+    state.highlights = loadJSON(profileKey(slug, "highlights"), {});
+    state.activity = loadJSON(profileKey(slug, "activity"), slug === "guest" ? loadJSON("rp_activity_v1", []) : []);
+  }
+  function persistField(field, val) {
+    saveJSON(profileKey(slugUser(state.user), field), val);
+  }
+  function countAllHighlights() {
+    return Object.values(state.highlights).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
+  }
 
   function loadJSON(key, fallback) {
     try {
@@ -212,7 +253,7 @@
   }
   function buildUserProfile() {
     const prof = new Map();
-    const weights = { save: 5.0, open: 3.5, search: 3.0 };
+    const weights = { highlight: 6.0, save: 5.0, open: 3.5, search: 3.0 };
     for (const act of state.activity.slice(0, 150)) {
       const w = (weights[act.type] || 2.0) * ageDecay(act.ts, 14);
       const feats = extractFeatures(`${act.query || ""} ${act.text || ""}`);
@@ -234,7 +275,7 @@
   function logActivity(type, query = "", text = "") {
     state.activity.unshift({ type, query: String(query || "").slice(0, 200), text: String(text || "").slice(0, 600), ts: Date.now() });
     if (state.activity.length > 300) state.activity.length = 300;
-    saveJSON(STORAGE_KEYS.activity, state.activity);
+    persistField("activity", state.activity);
     renderChips();
   }
   function inferHotReading(excludeSet, topK = 4) {
@@ -755,7 +796,7 @@
             if (alt === mdl) continue;
             resp = await tryGemini(alt);
             mdl = alt;
-            if (resp.ok) { state.prefs.aiModel = alt; saveJSON(STORAGE_KEYS.prefs, state.prefs); break; }
+            if (resp.ok) { state.prefs.aiModel = alt; persistField("prefs", state.prefs); break; }
           }
         }
         if (!resp.ok) return { ok: false, text: `Gemini (${mdl}) HTTP ${resp.status}: ${(await resp.text()).slice(0, 180)}` };
@@ -809,6 +850,7 @@
       state.mode = "feed";
       state.feedPage = 1;
       $("savedBtn").classList.remove("active");
+      $("highlightsBtn").classList.remove("active");
       renderAll();
     });
     const pinned = state.prefs.quickKeywords || [];
@@ -859,6 +901,19 @@
       card.appendChild(au);
     }
 
+    const paperHls = state.highlights[cid] || [];
+    if (paperHls.length) {
+      const strip = document.createElement("div");
+      strip.className = "hl-badge-strip";
+      for (const h of paperHls.slice(0, 2)) {
+        const sn = document.createElement("div");
+        sn.className = `hl-snippet ${h.color || "yellow"}`;
+        sn.textContent = `“${(h.quote || "").slice(0, 110)}${(h.quote || "").length > 110 ? "…" : ""}”`;
+        strip.appendChild(sn);
+      }
+      card.appendChild(strip);
+    }
+
     const metaRow = document.createElement("div");
     metaRow.className = "paper-meta-row";
     const bits = [paper.journal || "Preprint", (paper.pub_date || "").slice(0, 10)];
@@ -870,6 +925,14 @@
 
     const acts = document.createElement("div");
     acts.className = "paper-actions";
+
+    const hlBtn = document.createElement("button");
+    hlBtn.type = "button";
+    hlBtn.className = `mini-btn${paperHls.length ? " starred" : ""}`;
+    hlBtn.textContent = paperHls.length ? `🖍 ${paperHls.length}` : "🖍";
+    hlBtn.title = "Highlight passage & add note (trains your personal AI)";
+    hlBtn.addEventListener("click", () => openHighlightModal(paper, cid));
+    acts.appendChild(hlBtn);
 
     const aiBtn = document.createElement("button");
     aiBtn.type = "button";
@@ -897,7 +960,7 @@
 
   function onPaperOpen(paper, cid) {
     state.read[cid] = true;
-    saveJSON(STORAGE_KEYS.read, state.read);
+    persistField("read", state.read);
     logActivity("open", "", `${paper.title || ""} ${(paper.abstract || "").slice(0, 320)}`);
   }
 
@@ -908,7 +971,7 @@
       state.saved[cid] = paper;
       logActivity("save", "", `${paper.title || ""} ${(paper.abstract || "").slice(0, 320)}`);
     }
-    saveJSON(STORAGE_KEYS.saved, state.saved);
+    persistField("saved", state.saved);
     renderAll();
   }
 
@@ -948,18 +1011,26 @@
 
   function renderAll() {
     $("savedBtn").textContent = `Saved ★ (${Object.keys(state.saved).length})`;
+    $("highlightsBtn").textContent = `🖍 Highlights (${countAllHighlights()})`;
+    $("accountBtn").textContent = state.user && state.user !== "Guest" ? `👤 ${state.user}` : "👤 Sign In";
     $("aiModeBadge").textContent = `${AI_PROVIDERS[state.prefs.aiProvider]?.label || "Local AI"}${state.prefs.aiProvider !== "local" ? ` · ${state.prefs.aiModel}` : ""}`;
     renderChips();
 
     const isSearch = state.mode === "search";
     const isSaved = state.mode === "saved";
+    const isHighlights = state.mode === "highlights";
     $("searchBanner").classList.toggle("hidden", !isSearch);
     $("relatedRow").classList.toggle("hidden", !isSearch || !state.searchData?.items?.length);
-    $("featuredSection").classList.toggle("hidden", isSearch || isSaved || !state.feed.featured?.length);
-    $("feedFilterBar").classList.toggle("hidden", isSearch);
+    $("featuredSection").classList.toggle("hidden", isSearch || isSaved || isHighlights || !state.feed.featured?.length);
+    $("feedFilterBar").classList.toggle("hidden", isSearch || isHighlights);
 
     const grid = $("articlesGrid");
     grid.innerHTML = "";
+
+    if (isHighlights) {
+      renderHighlightsView(grid);
+      return;
+    }
 
     if (isSearch) {
       const d = state.searchData;
@@ -1061,6 +1132,7 @@
     state.searchData = null;
     $("searchInput").value = q;
     $("savedBtn").classList.remove("active");
+    $("highlightsBtn").classList.remove("active");
     if (page === 1) logActivity("search", q, "");
     renderAll();
 
@@ -1096,6 +1168,258 @@
     const pending = appendAiMsg("bot", "Thinking…");
     const res = await callInlineLLM(q, papersOverride || state.visibleItems);
     pending.textContent = res.text;
+  }
+
+  /* ---------------- Highlights & Annotations (Glasp/Weava-style) ---------------- */
+  const HL_LABELS = { yellow: "🟡 Key Finding", green: "🟢 Method / Data", blue: "🔵 Region / Model", pink: "🩷 Caveat / Question" };
+
+  function openHighlightModal(paper, cid) {
+    state.hlTargetPaper = { paper, cid };
+    $("hlPaperTitle").textContent = `${paper.title} (${paper.journal || "Preprint"}, ${(paper.pub_date || "").slice(0, 4)})`;
+    $("hlAbstractBox").textContent = paper.abstract || "(No abstract provided by publisher for this record — paste or type a quote below.)";
+    $("hlCustomQuote").value = "";
+    $("hlNoteInput").value = "";
+    renderModalHighlights(cid);
+    $("highlightModal").classList.remove("hidden");
+  }
+
+  function renderModalHighlights(cid) {
+    const box = $("hlExistingList");
+    box.innerHTML = "";
+    const list = state.highlights[cid] || [];
+    if (!list.length) {
+      box.innerHTML = `<span class="sub">No highlights saved for this paper yet.</span>`;
+      return;
+    }
+    for (const h of list) {
+      const row = document.createElement("div");
+      row.className = `hl-item ${h.color || "yellow"}`;
+      row.innerHTML = `<div class="hl-item-head"><span>${HL_LABELS[h.color] || "Highlight"}</span></div>`;
+      const del = document.createElement("button");
+      del.className = "mini-btn";
+      del.textContent = "Delete";
+      del.addEventListener("click", () => {
+        state.highlights[cid] = (state.highlights[cid] || []).filter((x) => x.id !== h.id);
+        if (!state.highlights[cid].length) delete state.highlights[cid];
+        persistField("highlights", state.highlights);
+        renderModalHighlights(cid);
+        renderAll();
+      });
+      row.querySelector(".hl-item-head").appendChild(del);
+      const qEl = document.createElement("div");
+      qEl.textContent = `“${h.quote}”`;
+      row.appendChild(qEl);
+      if (h.note) {
+        const nEl = document.createElement("div");
+        nEl.className = "hl-note";
+        nEl.textContent = `Note: ${h.note}`;
+        row.appendChild(nEl);
+      }
+      box.appendChild(row);
+    }
+  }
+
+  function addHighlight(color) {
+    if (!state.hlTargetPaper) return;
+    const { paper, cid } = state.hlTargetPaper;
+    const sel = (window.getSelection()?.toString() || "").trim();
+    const custom = $("hlCustomQuote").value.trim();
+    const quote = custom || sel || (paper.title || "");
+    const note = $("hlNoteInput").value.trim();
+    if (!quote) return;
+    const entry = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      color,
+      quote: quote.slice(0, 600),
+      note: note.slice(0, 400),
+      paperTitle: paper.title || "",
+      paperUrl: paper.url || (paper.doi ? `https://doi.org/${paper.doi}` : ""),
+      journal: paper.journal || "Preprint",
+      year: (paper.pub_date || "").slice(0, 4),
+      ts: Date.now(),
+    };
+    if (!state.highlights[cid]) state.highlights[cid] = [];
+    state.highlights[cid].unshift(entry);
+    // Auto-save highlighted papers and strongly train Local AI on the highlighted passage
+    if (!state.saved[cid]) {
+      state.saved[cid] = paper;
+      persistField("saved", state.saved);
+    }
+    persistField("highlights", state.highlights);
+    logActivity("highlight", "", `${paper.title || ""} ${quote} ${note}`);
+    $("hlCustomQuote").value = "";
+    $("hlNoteInput").value = "";
+    renderModalHighlights(cid);
+    renderAll();
+  }
+
+  function renderHighlightsView(grid) {
+    const entries = Object.entries(state.highlights).filter(([, arr]) => Array.isArray(arr) && arr.length);
+    const total = countAllHighlights();
+    $("listHeading").textContent = `🖍 ${state.user}'s Highlights & Notes`;
+    $("listCount").textContent = `· ${total} highlights across ${entries.length} papers`;
+    renderPagination(1, 1, false, () => {});
+    if (!entries.length) {
+      grid.innerHTML = `<div class="empty-state">No highlights yet. Click <b>🖍</b> on any paper card to highlight key findings, methods, or caveats.</div>`;
+      return;
+    }
+    const bar = document.createElement("div");
+    bar.className = "hl-view-card";
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "primary-btn";
+    copyBtn.style.alignSelf = "flex-start";
+    copyBtn.textContent = "Copy All Highlights as Markdown";
+    copyBtn.addEventListener("click", () => {
+      const md = entries.map(([, list]) => {
+        const first = list[0];
+        const lines = [`### [${first.paperTitle}](${first.paperUrl}) (${first.journal}, ${first.year})`];
+        for (const h of list) {
+          lines.push(`- **${HL_LABELS[h.color] || "Highlight"}:** “${h.quote}”${h.note ? ` — *${h.note}*` : ""}`);
+        }
+        return lines.join("\n");
+      }).join("\n\n");
+      navigator.clipboard?.writeText(md);
+      copyBtn.textContent = "✓ Copied Markdown!";
+      setTimeout(() => { copyBtn.textContent = "Copy All Highlights as Markdown"; }, 1800);
+    });
+    bar.appendChild(copyBtn);
+    grid.appendChild(bar);
+
+    for (const [cid, list] of entries) {
+      const first = list[0];
+      const card = document.createElement("div");
+      card.className = "hl-view-card";
+      const head = document.createElement("a");
+      head.className = "paper-title";
+      head.href = first.paperUrl || "#";
+      head.target = "_blank";
+      head.rel = "noopener";
+      head.textContent = `${first.paperTitle} (${first.journal}, ${first.year})`;
+      card.appendChild(head);
+      for (const h of list) {
+        const item = document.createElement("div");
+        item.className = `hl-item ${h.color || "yellow"}`;
+        item.innerHTML = `<div class="hl-item-head"><span>${HL_LABELS[h.color] || "Highlight"}</span></div>`;
+        const del = document.createElement("button");
+        del.className = "mini-btn";
+        del.textContent = "Remove";
+        del.addEventListener("click", () => {
+          state.highlights[cid] = (state.highlights[cid] || []).filter((x) => x.id !== h.id);
+          if (!state.highlights[cid].length) delete state.highlights[cid];
+          persistField("highlights", state.highlights);
+          renderAll();
+        });
+        item.querySelector(".hl-item-head").appendChild(del);
+        const qEl = document.createElement("div");
+        qEl.textContent = `“${h.quote}”`;
+        item.appendChild(qEl);
+        if (h.note) {
+          const nEl = document.createElement("div");
+          nEl.className = "hl-note";
+          nEl.textContent = `Note: ${h.note}`;
+          item.appendChild(nEl);
+        }
+        card.appendChild(item);
+      }
+      grid.appendChild(card);
+    }
+  }
+
+  /* ---------------- Account Profiles & Private GitHub Gist Cloud Sync ---------------- */
+  function openAccountModal() {
+    $("activeAccountSummary").textContent = `Signed in as: ${state.user} · ${Object.keys(state.saved).length} saved papers · ${countAllHighlights()} highlights · ${state.activity.length} activity events`;
+    $("profileNameInput").value = state.user === "Guest" ? "" : state.user;
+    $("gistTokenInput").value = state.prefs.gistToken || "";
+    $("gistSyncStatus").textContent = state.prefs.gistId ? `Linked private Gist: ${state.prefs.gistId}` : "";
+    const list = $("profileList");
+    list.innerHTML = "";
+    for (const u of getKnownUsers()) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `chip-btn${slugUser(u) === slugUser(state.user) ? " active" : ""}`;
+      b.textContent = u;
+      b.addEventListener("click", () => {
+        loadUserProfileData(u);
+        renderAll();
+        openAccountModal();
+      });
+      list.appendChild(b);
+    }
+    $("accountModal").classList.remove("hidden");
+  }
+
+  function buildProfileSnapshot() {
+    const safePrefs = { ...state.prefs };
+    delete safePrefs.gistToken; // never upload GitHub token into Gist
+    delete safePrefs.aiKey;     // keep AI keys local to each device
+    return {
+      version: 1,
+      user: state.user,
+      exported_at: new Date().toISOString(),
+      prefs: safePrefs,
+      saved: state.saved,
+      read: state.read,
+      highlights: state.highlights,
+      activity: state.activity.slice(0, 200),
+    };
+  }
+
+  function applyProfileSnapshot(snap) {
+    if (!snap || typeof snap !== "object") return;
+    if (snap.prefs) state.prefs = Object.assign(DEFAULT_PREFS(), state.prefs, snap.prefs);
+    if (snap.saved) state.saved = snap.saved;
+    if (snap.read) state.read = snap.read;
+    if (snap.highlights) state.highlights = snap.highlights;
+    if (Array.isArray(snap.activity)) state.activity = snap.activity;
+    persistField("prefs", state.prefs);
+    persistField("saved", state.saved);
+    persistField("read", state.read);
+    persistField("highlights", state.highlights);
+    persistField("activity", state.activity);
+    renderAll();
+  }
+
+  async function syncToPrivateGist(direction) {
+    const token = $("gistTokenInput").value.trim();
+    if (!token) { $("gistSyncStatus").textContent = "Paste a GitHub token (with gist scope) first."; return; }
+    state.prefs.gistToken = token;
+    persistField("prefs", state.prefs);
+    const headers = { Authorization: `token ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" };
+    const filename = `researchpulse_profile_${slugUser(state.user)}.json`;
+    $("gistSyncStatus").textContent = direction === "push" ? "Pushing to private Gist…" : "Pulling from private Gist…";
+    try {
+      let gistId = state.prefs.gistId || "";
+      if (!gistId) {
+        const listR = await fetch("https://api.github.com/gists?per_page=50", { headers });
+        if (!listR.ok) { $("gistSyncStatus").textContent = `GitHub HTTP ${listR.status} — check token gist scope.`; return; }
+        const gists = await listR.json();
+        const found = gists.find((g) => g.files && g.files[filename]);
+        if (found) gistId = found.id;
+      }
+      if (direction === "pull") {
+        if (!gistId) { $("gistSyncStatus").textContent = `No cloud profile found yet for ${state.user}. Click Push first.`; return; }
+        const r = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
+        if (!r.ok) { $("gistSyncStatus").textContent = `Pull failed: HTTP ${r.status}`; return; }
+        const g = await r.json();
+        const content = g.files?.[filename]?.content;
+        if (!content) { $("gistSyncStatus").textContent = "Profile file missing in Gist."; return; }
+        applyProfileSnapshot(JSON.parse(content));
+        state.prefs.gistId = gistId;
+        persistField("prefs", state.prefs);
+        $("gistSyncStatus").textContent = `✓ Pulled ${Object.keys(state.saved).length} saved papers & ${countAllHighlights()} highlights.`;
+      } else {
+        const body = { description: `ResearchPulse Sync (${state.user})`, public: false, files: { [filename]: { content: JSON.stringify(buildProfileSnapshot(), null, 2) } } };
+        const url = gistId ? `https://api.github.com/gists/${gistId}` : "https://api.github.com/gists";
+        const r = await fetch(url, { method: gistId ? "PATCH" : "POST", headers, body: JSON.stringify(body) });
+        if (!r.ok) { $("gistSyncStatus").textContent = `Push failed: HTTP ${r.status}`; return; }
+        const g = await r.json();
+        state.prefs.gistId = g.id;
+        persistField("prefs", state.prefs);
+        $("gistSyncStatus").textContent = `✓ Synced privately to GitHub Gist (${g.id.slice(0, 8)}…).`;
+      }
+    } catch (err) {
+      $("gistSyncStatus").textContent = `Sync error: ${err.message || err}`;
+    }
   }
 
   /* ---------------- BibTeX Export & Setup Modal ---------------- */
@@ -1149,6 +1473,7 @@
 
   /* ---------------- Bootstrap ---------------- */
   async function init() {
+    loadUserProfileData(getActiveUser());
     const savedTheme = localStorage.getItem(STORAGE_KEYS.theme) || "paper";
     document.documentElement.setAttribute("data-theme", savedTheme);
     $("themeBtn").textContent = savedTheme === "slate" ? "☀" : "☾";
@@ -1162,15 +1487,58 @@
       const list = [...(state.prefs.quickKeywords || [])];
       const exists = list.some((k) => k.toLowerCase() === q.toLowerCase());
       state.prefs.quickKeywords = exists ? list.filter((k) => k.toLowerCase() !== q.toLowerCase()) : [...list, q];
-      saveJSON(STORAGE_KEYS.prefs, state.prefs);
+      persistField("prefs", state.prefs);
       renderAll();
     });
     $("askAiSearchBtn").addEventListener("click", () => { openAiDrawer(); sendAiPrompt("Summarize the displayed papers and highlight key methods and findings."); });
     $("savedBtn").addEventListener("click", () => {
       state.mode = state.mode === "saved" ? "feed" : "saved";
       $("savedBtn").classList.toggle("active", state.mode === "saved");
+      $("highlightsBtn").classList.remove("active");
       state.feedPage = 1;
       renderAll();
+    });
+    $("highlightsBtn").addEventListener("click", () => {
+      state.mode = state.mode === "highlights" ? "feed" : "highlights";
+      $("highlightsBtn").classList.toggle("active", state.mode === "highlights");
+      $("savedBtn").classList.remove("active");
+      renderAll();
+    });
+    $("accountBtn").addEventListener("click", openAccountModal);
+    $("closeAccountBtn").addEventListener("click", () => $("accountModal").classList.add("hidden"));
+    $("signInProfileBtn").addEventListener("click", () => {
+      const name = $("profileNameInput").value.trim();
+      if (!name) return;
+      loadUserProfileData(name);
+      renderAll();
+      openAccountModal();
+    });
+    $("gistPushBtn").addEventListener("click", () => syncToPrivateGist("push"));
+    $("gistPullBtn").addEventListener("click", () => syncToPrivateGist("pull"));
+    $("exportProfileJsonBtn").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(buildProfileSnapshot(), null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `researchpulse_${slugUser(state.user)}.json`;
+      a.click();
+    });
+    $("importProfileJsonBtn").addEventListener("click", () => $("importProfileFile").click());
+    $("importProfileFile").addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const snap = JSON.parse(await f.text());
+        applyProfileSnapshot(snap);
+        $("gistSyncStatus").textContent = "✓ Imported profile JSON.";
+        openAccountModal();
+      } catch {
+        $("gistSyncStatus").textContent = "Invalid profile JSON file.";
+      }
+      e.target.value = "";
+    });
+    $("closeHighlightBtn").addEventListener("click", () => $("highlightModal").classList.add("hidden"));
+    document.querySelectorAll("[data-hl-color]").forEach((btn) => {
+      btn.addEventListener("click", () => addHighlight(btn.dataset.hlColor));
     });
     $("themeBtn").addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "slate" ? "paper" : "slate";
@@ -1233,7 +1601,7 @@
       state.prefs.aiKey = $("aiKeyInput").value.trim();
       state.prefs.aiModel = $("aiModelInput").value.trim();
       state.prefs.aiBaseUrl = $("aiBaseInput").value.trim() || "http://localhost:11434";
-      saveJSON(STORAGE_KEYS.prefs, state.prefs);
+      persistField("prefs", state.prefs);
       $("aiTestStatus").textContent = "AI settings saved locally in browser.";
       renderAll();
     });
@@ -1241,13 +1609,13 @@
       state.prefs.useOpenAlex = $("useOpenAlexCb").checked;
       state.prefs.openAlexKey = $("oaKeyInput").value.trim();
       state.prefs.quickKeywords = $("quickKwInput").value.split(",").map((s) => s.trim()).filter(Boolean);
-      saveJSON(STORAGE_KEYS.prefs, state.prefs);
+      persistField("prefs", state.prefs);
       renderAll();
       $("setupModal").classList.add("hidden");
     });
     $("clearHistoryBtn").addEventListener("click", () => {
       state.activity = [];
-      saveJSON(STORAGE_KEYS.activity, []);
+      persistField("activity", []);
       renderAll();
       alert("Local reading history cleared.");
     });
